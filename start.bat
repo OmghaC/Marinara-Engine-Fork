@@ -9,7 +9,7 @@ echo  ^|       Marinara Engine  -  Launcher        ^|
 echo  +==========================================+
 echo.
 
-set "SKIP_UPDATE="
+set "SKIP_UPDATE=1"
 if /I "%~1"=="--skip-update" set "SKIP_UPDATE=1"
 if /I "%~1"=="--no-update" set "SKIP_UPDATE=1"
 
