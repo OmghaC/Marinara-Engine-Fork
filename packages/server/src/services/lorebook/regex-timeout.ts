@@ -86,3 +86,39 @@ export function createTimeoutRegexReplaceGuard(timeoutMs: number = DEFAULT_REGEX
 
 /** Default replacement guard used by regex-application.ts. */
 export const vmRegexReplaceGuard = createTimeoutRegexReplaceGuard();
+
+/** Build a replacement executor that returns null instead of escaping failures into lorebook scanning. */
+export function createTimeoutRegexReplace(timeoutMs: number = DEFAULT_REGEX_TIMEOUT_MS) {
+  return function vmRegexReplace(pattern: string, flags: string, input: string, replacement: string): string | null {
+    const context = vm.createContext({
+      __pattern: pattern,
+      __flags: flags,
+      __text: input,
+      __replacement: replacement,
+    });
+    try {
+      const result = vm.runInContext("__text.replace(new RegExp(__pattern, __flags), __replacement)", context, {
+        timeout: timeoutMs,
+        displayErrors: false,
+      });
+      return typeof result === "string" ? result : null;
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      if (message.includes("timed out")) {
+        logger.warn(
+          "Lorebook keyword preprocessor /%s/%s exceeded %dms replace timeout (length=%d); script will be skipped for this message",
+          pattern,
+          flags,
+          timeoutMs,
+          input.length,
+        );
+      } else {
+        logger.warn("Lorebook keyword preprocessor /%s/%s failed during replace: %s", pattern, flags, message);
+      }
+      return null;
+    }
+  };
+}
+
+/** Default replacement executor used by lorebook keyword preprocessing. */
+export const vmRegexReplace = createTimeoutRegexReplace();

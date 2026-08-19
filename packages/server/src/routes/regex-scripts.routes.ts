@@ -10,6 +10,16 @@ import {
 } from "@marinara-engine/shared";
 import { createRegexScriptsStorage } from "../services/storage/regex-scripts.storage.js";
 
+function parseStringArray(value: unknown): string[] {
+  if (Array.isArray(value)) return value.filter((entry): entry is string => typeof entry === "string" && entry !== "");
+  if (typeof value !== "string") return [];
+  try {
+    return parseStringArray(JSON.parse(value) as unknown);
+  } catch {
+    return [];
+  }
+}
+
 export async function regexScriptsRoutes(app: FastifyInstance) {
   const storage = createRegexScriptsStorage(app.db);
 
@@ -41,8 +51,15 @@ export async function regexScriptsRoutes(app: FastifyInstance) {
     return storage.create(input);
   });
 
-  app.patch<{ Params: { id: string } }>("/:id", async (req) => {
+  app.patch<{ Params: { id: string } }>("/:id", async (req, reply) => {
     const data = updateRegexScriptSchema.parse(req.body);
+    const current = await storage.getById(req.params.id);
+    if (!current) return reply.status(404).send({ error: "Regex script not found" });
+    const purpose = data.purpose ?? current.purpose;
+    const lorebookIds = data.lorebookIds ?? parseStringArray(current.lorebookIds);
+    if (purpose === "lorebook_keyword_preprocessor" && lorebookIds.length === 0) {
+      return reply.status(400).send({ error: "Lorebook keyword preprocessors require at least one lorebook." });
+    }
     return storage.update(req.params.id, data);
   });
 

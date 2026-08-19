@@ -168,6 +168,8 @@ function convertStRegexScripts(
       flags,
       promptOnly: applyMode === "prompt",
       applyMode,
+      purpose: "message",
+      lorebookIds: [],
       targetCharacterIds: scope === "global" ? [] : [characterId],
       targetPromptPresetIds: [],
       // Preserve the card's authoring order so multi-script imports keep a stable

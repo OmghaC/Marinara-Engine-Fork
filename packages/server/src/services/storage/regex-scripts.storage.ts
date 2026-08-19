@@ -7,6 +7,28 @@ import { regexScripts } from "../../db/schema/index.js";
 import { newId, now } from "../../utils/id-generator.js";
 import type { CreateRegexScriptInput, RegexApplyMode } from "@marinara-engine/shared";
 
+export type RegexScriptStorageRow = typeof regexScripts.$inferSelect;
+
+function parseStringArray(value: unknown): string[] {
+  if (Array.isArray(value)) {
+    return value.filter((entry): entry is string => typeof entry === "string" && entry.length > 0);
+  }
+  if (typeof value !== "string") return [];
+  try {
+    return parseStringArray(JSON.parse(value) as unknown);
+  } catch {
+    return [];
+  }
+}
+
+function normalizeRegexScriptRow(row: RegexScriptStorageRow): RegexScriptStorageRow {
+  return {
+    ...row,
+    purpose: row.purpose === "lorebook_keyword_preprocessor" ? "lorebook_keyword_preprocessor" : "message",
+    lorebookIds: JSON.stringify(parseStringArray(row.lorebookIds)),
+  };
+}
+
 function deriveApplyMode(input: { applyMode?: RegexApplyMode; promptOnly?: boolean }): RegexApplyMode {
   if (input.applyMode === "prompt" || input.applyMode === "display" || input.applyMode === "both") {
     return input.applyMode;
@@ -26,15 +48,16 @@ export function createRegexScriptsStorage(db: DB) {
 
   return {
     async list() {
-      return db
+      const rows = await db
         .select()
         .from(regexScripts)
         .orderBy(asc(regexScripts.order), asc(regexScripts.createdAt), asc(regexScripts.id));
+      return rows.map(normalizeRegexScriptRow);
     },
 
     async getById(id: string) {
       const rows = await db.select().from(regexScripts).where(eq(regexScripts.id, id));
-      return rows[0] ?? null;
+      return rows[0] ? normalizeRegexScriptRow(rows[0]) : null;
     },
 
     async create(input: CreateRegexScriptInput) {
@@ -53,6 +76,8 @@ export function createRegexScriptsStorage(db: DB) {
         flags: input.flags ?? "gi",
         promptOnly: promptOnlyForApplyMode(applyMode),
         applyMode,
+        purpose: input.purpose ?? "message",
+        lorebookIds: JSON.stringify(input.lorebookIds ?? []),
         targetCharacterIds: JSON.stringify(input.targetCharacterIds ?? []),
         targetPromptPresetIds: JSON.stringify(input.targetPromptPresetIds ?? []),
         order,
@@ -78,6 +103,8 @@ export function createRegexScriptsStorage(db: DB) {
         updateFields.promptOnly = promptOnlyForApplyMode(applyMode);
         updateFields.applyMode = applyMode;
       }
+      if (data.purpose !== undefined) updateFields.purpose = data.purpose;
+      if (data.lorebookIds !== undefined) updateFields.lorebookIds = JSON.stringify(data.lorebookIds);
       if (data.targetCharacterIds !== undefined) {
         updateFields.targetCharacterIds = JSON.stringify(data.targetCharacterIds);
       }

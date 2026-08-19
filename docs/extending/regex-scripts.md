@@ -88,7 +88,7 @@ Literal backslash text, such as a Windows path like `C:\Users`, is kept as writt
 
 ### Live Test
 
-**Live Test** lets you check your pattern before you save. Paste sample text into the box, and the result appears below under **Result:**. Live Test only proves the find, replace, and trim logic. It does not check placement, on or off state, character scope, or depth. The note under the box says so: "Pattern preview only: placement, enabled state, character scope, and depth are evaluated at runtime".
+**Live Test** lets you check your pattern before you save. Paste sample text into the box, and the result appears below under **Result:**. Live Test only proves the find, replace, and trim logic. It does not check purpose, target lorebooks, placement, on or off state, character scope, or depth. The note under the box says so: "Pattern preview only: purpose, target lorebooks, placement, enabled state, character scope, and depth are evaluated at runtime".
 
 You can use macros like `{{user}}` and `{{char}}` in the pattern, the replacement, and the trim strings. In Live Test they resolve to sample values. In a real chat they resolve to the real names and text. To learn more about macros, see [Macros](../prompts/macros.md).
 
@@ -118,6 +118,34 @@ Use this quick guide:
 - You want the change to apply on screen and in the model's context: choose **Both**.
 
 One thing to know about your own messages. When a **User Input** script is set to **Only Display** or **Both**, the rewrite happens right before your message is sent. So it changes the message that is actually saved and sent, not just how it looks afterward. There is no display-only mode for your own outgoing messages.
+
+## Lorebook Keyword Preprocessor
+
+A regex script can be used only to preprocess the temporary text used for lorebook keyword activation.
+
+Set **Purpose** to **Lorebook Keyword Preprocessor**, then select one or more **Target Lorebooks**. In this mode, Apply Mode is replaced by the fixed runtime label **Lorebook keyword scan only**.
+
+This mode does not modify:
+
+- the saved chat message;
+- what is displayed in chat;
+- the prompt sent to the language model.
+
+It only changes the copy scanned for primary and secondary lorebook keys. **AI Output** / **User Input**, execution order, depth, flags, find/replace, and trim strings still apply.
+
+This mode affects keyword activation only. It does not rewrite semantic embedding queries and does not preprocess recursive scanning of activated lorebook entry content.
+
+Example: remove generated tracker blocks before scanning a character lorebook.
+
+Find:
+
+`<!-- GFX_START -->[\s\S]*?<!-- GFX_END -->`
+
+Replace: empty
+
+Purpose: **Lorebook Keyword Preprocessor**  
+Target Lorebook: **SCP Characters**  
+Apply To: **AI Output**
 
 ## Execution Order and Depth
 

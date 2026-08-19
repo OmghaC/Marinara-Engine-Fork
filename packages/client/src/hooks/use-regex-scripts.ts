@@ -19,6 +19,8 @@ export interface RegexScriptRow {
   flags: string;
   promptOnly: string;
   applyMode?: string | null;
+  purpose: "message" | "lorebook_keyword_preprocessor";
+  lorebookIds: string;
   targetCharacterIds: string;
   targetPromptPresetIds: string;
   order: number;
@@ -27,6 +29,11 @@ export interface RegexScriptRow {
   createdAt: string;
   updatedAt: string;
 }
+
+type RegexScriptMutationPayload = Record<string, unknown> & {
+  purpose?: "message" | "lorebook_keyword_preprocessor";
+  lorebookIds?: string[];
+};
 
 export function useRegexScripts() {
   return useQuery({
@@ -38,7 +45,8 @@ export function useRegexScripts() {
 export function useCreateRegexScript() {
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: (data: Record<string, unknown>) => api.post<RegexScriptRow>("/regex-scripts", data),
+    mutationFn: (data: RegexScriptMutationPayload) =>
+      api.post<RegexScriptRow>("/regex-scripts", { purpose: "message", lorebookIds: [], ...data }),
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: regexKeys.all });
     },
@@ -58,7 +66,7 @@ export function useImportRegexScript() {
 export function useUpdateRegexScript() {
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: ({ id, ...data }: { id: string } & Record<string, unknown>) =>
+    mutationFn: ({ id, ...data }: { id: string } & RegexScriptMutationPayload) =>
       api.patch<RegexScriptRow>(`/regex-scripts/${id}`, data),
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: regexKeys.all });

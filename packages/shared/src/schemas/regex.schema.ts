@@ -6,6 +6,7 @@ import { isPatternSafe } from "../utils/regex-safety.js";
 
 export const regexPlacementSchema = z.enum(["ai_output", "user_input"]);
 export const regexApplyModeSchema = z.enum(["prompt", "display", "both"]);
+export const regexPurposeSchema = z.enum(["message", "lorebook_keyword_preprocessor"]);
 
 function hasValidRegexFlags(flags: string): boolean {
   try {
@@ -26,6 +27,51 @@ function validateDepthRange(data: { minDepth?: number | null; maxDepth?: number 
   }
 }
 
+function validateCreateLorebookTargets(
+  data: { purpose?: "message" | "lorebook_keyword_preprocessor"; lorebookIds?: string[] },
+  ctx: z.RefinementCtx,
+): void {
+  if (data.purpose === "lorebook_keyword_preprocessor" && (data.lorebookIds?.length ?? 0) === 0) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      path: ["lorebookIds"],
+      message: "Select at least one target lorebook.",
+    });
+  }
+}
+
+function validateCreateRegexScript(
+  data: {
+    minDepth?: number | null;
+    maxDepth?: number | null;
+    purpose?: "message" | "lorebook_keyword_preprocessor";
+    lorebookIds?: string[];
+  },
+  ctx: z.RefinementCtx,
+): void {
+  validateDepthRange(data, ctx);
+  validateCreateLorebookTargets(data, ctx);
+}
+
+function validateUpdateRegexScript(
+  data: {
+    minDepth?: number | null;
+    maxDepth?: number | null;
+    purpose?: "message" | "lorebook_keyword_preprocessor";
+    lorebookIds?: string[];
+  },
+  ctx: z.RefinementCtx,
+): void {
+  validateDepthRange(data, ctx);
+  if (data.purpose === "lorebook_keyword_preprocessor" && data.lorebookIds?.length === 0) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      path: ["lorebookIds"],
+      message: "Select at least one target lorebook.",
+    });
+  }
+}
+
 const regexScriptShape = z.object({
   name: z.string().min(1).max(200),
   enabled: z.boolean().default(true),
@@ -41,6 +87,8 @@ const regexScriptShape = z.object({
   order: z.number().int().optional(),
   minDepth: z.number().int().nullable().default(null),
   maxDepth: z.number().int().nullable().default(null),
+  purpose: regexPurposeSchema.default("message"),
+  lorebookIds: z.array(z.string().min(1)).default([]),
 });
 
 function validatePatternSafety(data: { findRegex?: string }, ctx: z.RefinementCtx): void {

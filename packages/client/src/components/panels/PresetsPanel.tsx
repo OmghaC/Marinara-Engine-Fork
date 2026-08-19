@@ -199,6 +199,8 @@ function serializeRegexScript(script: RegexScriptRow) {
     applyMode: isRegexApplyMode(script.applyMode)
       ? script.applyMode
       : readRegexApplyMode(script as unknown as Record<string, unknown>),
+    purpose: script.purpose === "lorebook_keyword_preprocessor" ? script.purpose : "message",
+    lorebookIds: parseStringArray(script.lorebookIds),
     targetCharacterIds: parseStringArray(script.targetCharacterIds),
     targetPromptPresetIds: parseStringArray(script.targetPromptPresetIds),
     order: script.order,
@@ -249,6 +251,8 @@ function normalizeRegexImportEntry(entry: unknown, fallbackOrder: number) {
     flags = delimited[2] || "g";
   }
   if (!name || !findRegex) return null;
+  const purpose: "message" | "lorebook_keyword_preprocessor" =
+    entry.purpose === "lorebook_keyword_preprocessor" ? "lorebook_keyword_preprocessor" : "message";
 
   const stPlacementMap: Record<number, string> = { 0: "ai_output", 1: "user_input", 2: "ai_output" };
   const rawPlacement = Array.isArray(entry.placement) ? entry.placement : [];
@@ -268,6 +272,8 @@ function normalizeRegexImportEntry(entry: unknown, fallbackOrder: number) {
     flags,
     promptOnly: readRegexApplyMode(entry) === "prompt",
     applyMode: readRegexApplyMode(entry),
+    purpose,
+    lorebookIds: parseStringArray(entry.lorebookIds),
     targetCharacterIds: parseStringArray(entry.targetCharacterIds),
     targetPromptPresetIds: parseStringArray(entry.targetPromptPresetIds),
     order: typeof entry.order === "number" ? fallbackOrder + entry.order : fallbackOrder,
@@ -1661,6 +1667,8 @@ function RegexSection({
               }
             })();
             const enabled = script.enabled === "true";
+            const isLorebookPreprocessor = script.purpose === "lorebook_keyword_preprocessor";
+            const lorebookTargetCount = parseStringArray(script.lorebookIds).length;
             return (
               <div
                 key={script.id}
@@ -1733,6 +1741,11 @@ function RegexSection({
                     >
                       /{script.findRegex}/{script.flags}
                     </span>
+                    {isLorebookPreprocessor && (
+                      <span className="shrink-0 rounded bg-[var(--secondary)] px-1 py-0.5 text-[0.5rem] text-[var(--muted-foreground)]">
+                        Lorebook × {lorebookTargetCount}
+                      </span>
+                    )}
                     {placements.map((placement) => (
                       <span
                         key={placement}

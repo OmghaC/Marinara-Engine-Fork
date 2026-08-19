@@ -8,6 +8,9 @@ export type RegexPlacement = "ai_output" | "user_input";
 /** Which runtime contexts a regex script applies to. */
 export type RegexApplyMode = "prompt" | "display" | "both";
 
+/** What runtime pipeline owns a regex script. */
+export type RegexPurpose = "message" | "lorebook_keyword_preprocessor";
+
 /** A find/replace regex script. */
 export interface RegexScript {
   id: string;
@@ -29,6 +32,10 @@ export interface RegexScript {
   promptOnly: boolean;
   /** Prompt/display application mode. Legacy promptOnly rows derive this field. */
   applyMode?: RegexApplyMode;
+  /** Runtime pipeline that owns this script. */
+  purpose: RegexPurpose;
+  /** Lorebooks whose keyword scans this script preprocesses. */
+  lorebookIds: string[];
   /** Prompt recipient character IDs this script is limited to (empty = all recipients) */
   targetCharacterIds: string[];
   /** Prompt preset IDs this script is limited to (empty = all presets) */
@@ -41,4 +48,8 @@ export interface RegexScript {
   maxDepth: number | null;
   createdAt: string;
   updatedAt: string;
+}
+
+export function isLorebookKeywordPreprocessor(script: Pick<RegexScript, "purpose">): boolean {
+  return script.purpose === "lorebook_keyword_preprocessor";
 }

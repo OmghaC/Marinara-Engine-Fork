@@ -21,6 +21,10 @@ export const regexScripts = fileTable("regex_scripts", {
   promptOnly: text("prompt_only").notNull().default("false"),
   /** prompt | display | both. Null means derive from legacy prompt_only. */
   applyMode: text("apply_mode"),
+  /** message | lorebook_keyword_preprocessor */
+  purpose: text("purpose").notNull().default("message"),
+  /** JSON array of lorebook IDs targeted by keyword preprocessors */
+  lorebookIds: text("lorebook_ids").notNull().default("[]"),
   /** JSON array of target recipient character IDs (empty = all recipients) */
   targetCharacterIds: text("target_character_ids").notNull().default("[]"),
   /** JSON array of target prompt preset IDs (empty = all presets) */

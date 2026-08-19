@@ -13,6 +13,7 @@ import {
 } from "../../hooks/use-regex-scripts";
 import { useCharacters } from "../../hooks/use-characters";
 import { usePresets } from "../../hooks/use-presets";
+import { useLorebooks } from "../../hooks/use-lorebooks";
 import {
   ArrowLeft,
   Save,
@@ -27,6 +28,7 @@ import {
   Minus,
   Users,
   FileText,
+  BookOpen,
   Upload,
 } from "lucide-react";
 import { cn } from "../../lib/utils";
@@ -64,6 +66,7 @@ const REGEX_FIELD_ICON_CLASS = "mari-chrome-accent-icon mari-accent-animated";
 const REGEX_ACTIVE_OPTION_CLASS =
   "mari-chrome-accent-surface mari-accent-animated ring-[var(--marinara-chat-chrome-button-border-active)]";
 type RegexApplyMode = "prompt" | "display" | "both";
+type RegexPurpose = "message" | "lorebook_keyword_preprocessor";
 
 const APPLY_MODE_META: Record<RegexApplyMode, { label: string; description: string }> = {
   display: {
@@ -240,6 +243,7 @@ export function RegexScriptEditor() {
   const { data: regexScripts } = useRegexScripts();
   const { data: characters } = useCharacters();
   const { data: promptPresets } = usePresets();
+  const { data: lorebooks = [] } = useLorebooks();
   const updateScript = useUpdateRegexScript();
   const createScript = useCreateRegexScript();
   const deleteScript = useDeleteRegexScript();
@@ -261,6 +265,8 @@ export function RegexScriptEditor() {
   const [localPlacement, setLocalPlacement] = useState<RegexPlacement[]>(["ai_output"]);
   const [localFlags, setLocalFlags] = useState("gi");
   const [localApplyMode, setLocalApplyMode] = useState<RegexApplyMode>("display");
+  const [localPurpose, setLocalPurpose] = useState<RegexPurpose>("message");
+  const [localLorebookIds, setLocalLorebookIds] = useState<string[]>([]);
   const [localCharacterScopeEnabled, setLocalCharacterScopeEnabled] = useState(false);
   const [localTargetCharacterIds, setLocalTargetCharacterIds] = useState<string[]>([]);
   const [localPromptPresetScopeEnabled, setLocalPromptPresetScopeEnabled] = useState(false);
@@ -327,6 +333,8 @@ export function RegexScriptEditor() {
       }
       setLocalFlags(dbRow.flags);
       setLocalApplyMode(deriveRegexApplyMode(dbRow));
+      setLocalPurpose(dbRow.purpose === "lorebook_keyword_preprocessor" ? "lorebook_keyword_preprocessor" : "message");
+      setLocalLorebookIds(parseStringArray(dbRow.lorebookIds));
       const targetCharacterIds = parseStringArray(dbRow.targetCharacterIds);
       setLocalTargetCharacterIds(targetCharacterIds);
       setLocalCharacterScopeEnabled(targetCharacterIds.length > 0);
@@ -346,6 +354,8 @@ export function RegexScriptEditor() {
       setLocalPlacement(["ai_output"]);
       setLocalFlags("gi");
       setLocalApplyMode("display");
+      setLocalPurpose("message");
+      setLocalLorebookIds([]);
       // Pre-scope when opened from a character's scoped-regex manager.
       const defaultScope = regexDetailDefaultCharacterIds ?? [];
       setLocalTargetCharacterIds(defaultScope);
@@ -420,12 +430,16 @@ export function RegexScriptEditor() {
   const handleSave = useCallback(async () => {
     if (!regexDetailId) return;
     setSaveError(null);
-    if (localCharacterScopeEnabled && localTargetCharacterIds.length === 0) {
+    if (localPurpose === "message" && localCharacterScopeEnabled && localTargetCharacterIds.length === 0) {
       setSaveError(localizeUi("ui.agents.regexscripteditor.chooseAtLeastOneCharacter"));
       return;
     }
-    if (localPromptPresetScopeEnabled && localTargetPromptPresetIds.length === 0) {
+    if (localPurpose === "message" && localPromptPresetScopeEnabled && localTargetPromptPresetIds.length === 0) {
       setSaveError(localizeUi("ui.agents.regexscripteditor.chooseAtLeastOnePromptPreset"));
+      return;
+    }
+    if (localPurpose === "lorebook_keyword_preprocessor" && localLorebookIds.length === 0) {
+      setSaveError("Choose at least one target lorebook.");
       return;
     }
     if (blockingRegexError) {
@@ -447,6 +461,8 @@ export function RegexScriptEditor() {
       flags: localFlags,
       promptOnly: localApplyMode === "prompt",
       applyMode: localApplyMode,
+      purpose: localPurpose,
+      lorebookIds: localLorebookIds,
       targetCharacterIds: localCharacterScopeEnabled ? localTargetCharacterIds : [],
       targetPromptPresetIds: localPromptPresetScopeEnabled ? localTargetPromptPresetIds : [],
       minDepth: localMinDepth,
@@ -482,6 +498,8 @@ export function RegexScriptEditor() {
     localPlacement,
     localFlags,
     localApplyMode,
+    localPurpose,
+    localLorebookIds,
     localCharacterScopeEnabled,
     localTargetCharacterIds,
     localPromptPresetScopeEnabled,
@@ -543,6 +561,8 @@ export function RegexScriptEditor() {
         flags: localFlags,
         promptOnly: localApplyMode === "prompt",
         applyMode: localApplyMode,
+        purpose: localPurpose,
+        lorebookIds: localLorebookIds,
         targetCharacterIds: localCharacterScopeEnabled ? localTargetCharacterIds : [],
         targetPromptPresetIds: localPromptPresetScopeEnabled ? localTargetPromptPresetIds : [],
         order: localOrder,
@@ -566,12 +586,16 @@ export function RegexScriptEditor() {
 
   const isPending = updateScript.isPending || createScript.isPending;
   const characterScopeError =
-    localCharacterScopeEnabled && localTargetCharacterIds.length === 0
+    localPurpose === "message" && localCharacterScopeEnabled && localTargetCharacterIds.length === 0
       ? localizeUi("ui.agents.regexscripteditor.chooseAtLeastOneCharacter")
       : null;
   const promptPresetScopeError =
-    localPromptPresetScopeEnabled && localTargetPromptPresetIds.length === 0
+    localPurpose === "message" && localPromptPresetScopeEnabled && localTargetPromptPresetIds.length === 0
       ? localizeUi("ui.agents.regexscripteditor.chooseAtLeastOnePromptPreset")
+      : null;
+  const lorebookScopeError =
+    localPurpose === "lorebook_keyword_preprocessor" && localLorebookIds.length === 0
+      ? "Choose at least one target lorebook."
       : null;
 
   return (
@@ -621,6 +645,7 @@ export function RegexScriptEditor() {
               !!blockingRegexError ||
               !!characterScopeError ||
               !!promptPresetScopeError ||
+              !!lorebookScopeError ||
               !!depthRangeError
             }
             className="mari-editor-action mari-editor-action--primary inline-flex disabled:opacity-50"
@@ -706,6 +731,97 @@ export function RegexScriptEditor() {
       {/* ── Body ── */}
       <div className="flex-1 overflow-y-auto p-6">
         <div className="mx-auto max-w-3xl space-y-6">
+          {/* ── Purpose ── */}
+          <FieldGroup
+            label="Purpose"
+            icon={<BookOpen size="0.875rem" className={REGEX_FIELD_ICON_CLASS} />}
+            help="Choose whether this script transforms chat messages or only the temporary text used for lorebook keyword activation."
+          >
+            <div className="grid grid-cols-2 gap-2 max-sm:grid-cols-1">
+              {(
+                [
+                  ["message", "Message Transformation", "Runs in the selected display or prompt context."],
+                  [
+                    "lorebook_keyword_preprocessor",
+                    "Lorebook Keyword Preprocessor",
+                    "Filters only the temporary keyword scan copy.",
+                  ],
+                ] as const
+              ).map(([purpose, label, description]) => {
+                const active = localPurpose === purpose;
+                return (
+                  <button
+                    key={purpose}
+                    type="button"
+                    onClick={() => {
+                      setLocalPurpose(purpose);
+                      markDirty();
+                    }}
+                    className={cn(
+                      "flex min-h-16 flex-col items-center justify-center gap-1 rounded-xl px-3 py-2 text-center text-xs ring-1 transition-all",
+                      active
+                        ? REGEX_ACTIVE_OPTION_CLASS
+                        : "ring-[var(--border)] text-[var(--muted-foreground)] hover:bg-[var(--accent)]",
+                    )}
+                  >
+                    <span className="font-medium">{label}</span>
+                    <span className="text-[0.5625rem] leading-snug opacity-70">{description}</span>
+                  </button>
+                );
+              })}
+            </div>
+            {localPurpose === "lorebook_keyword_preprocessor" && (
+              <p className="text-[0.625rem] text-[var(--muted-foreground)]">
+                Runs only on a temporary copy used for keyword activation. It does not change chat display or the LLM
+                prompt.
+              </p>
+            )}
+          </FieldGroup>
+
+          {localPurpose === "lorebook_keyword_preprocessor" && (
+            <FieldGroup
+              label="Target Lorebooks"
+              icon={<BookOpen size="0.875rem" className={REGEX_FIELD_ICON_CLASS} />}
+              help="Select every lorebook whose primary and secondary keyword matching should use this filtered copy."
+            >
+              {lorebooks.length > 0 ? (
+                <div className="grid max-h-48 grid-cols-1 gap-1.5 overflow-y-auto pr-1 sm:grid-cols-2">
+                  {lorebooks.map((lorebook) => {
+                    const selected = localLorebookIds.includes(lorebook.id);
+                    return (
+                      <button
+                        key={lorebook.id}
+                        type="button"
+                        onClick={() => {
+                          setLocalLorebookIds((previous) =>
+                            selected ? previous.filter((id) => id !== lorebook.id) : [...previous, lorebook.id],
+                          );
+                          markDirty();
+                        }}
+                        className={cn(
+                          "flex min-w-0 items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-left text-xs ring-1 transition-all",
+                          selected
+                            ? REGEX_ACTIVE_OPTION_CLASS
+                            : "text-[var(--muted-foreground)] ring-[var(--border)] hover:bg-[var(--accent)] hover:text-[var(--foreground)]",
+                        )}
+                      >
+                        <span className="min-w-0 truncate">{lorebook.name}</span>
+                        {selected && <Check size="0.6875rem" className="shrink-0" />}
+                      </button>
+                    );
+                  })}
+                </div>
+              ) : (
+                <p className="text-xs text-[var(--muted-foreground)]">No lorebooks found.</p>
+              )}
+              {lorebookScopeError && (
+                <div className="flex items-center gap-1 text-[0.625rem] font-medium text-amber-400">
+                  <AlertCircle size="0.6875rem" /> {lorebookScopeError}
+                </div>
+              )}
+            </FieldGroup>
+          )}
+
           {/* ── Find Regex ── */}
           <FieldGroup
             label={localizeUi("ui.agents.regexscripteditor.findPatternRegex")}
@@ -804,114 +920,119 @@ export function RegexScriptEditor() {
                 },
               )}
             </div>
-            <div className="rounded-xl bg-[var(--secondary)]/60 p-3 ring-1 ring-[var(--border)]">
-              <div className="flex items-start gap-2.5">
-                <SettingsSwitch
-                  ariaLabel="Toggle character target scope"
-                  checked={localCharacterScopeEnabled}
-                  onChange={(checked) => {
-                    setLocalCharacterScopeEnabled(checked);
-                    markDirty();
-                  }}
-                  className="mt-0.5 shrink-0 p-0 hover:bg-transparent"
-                />
-                <div className="min-w-0 flex-1">
-                  <div className="flex items-center gap-1.5 text-xs font-medium">
-                    <Users size="0.75rem" className={REGEX_FIELD_ICON_CLASS} />
-                    {localizeUi("ui.agents.regexscripteditor.specificCharacters")}
-                    <HelpTooltip
-                      text={localizeUi("ui.agents.regexscripteditor.limitThisScriptToTheSelectedCharactersPromptOnly")}
+{localPurpose === "message" && (
+              <>
+                <div className="rounded-xl bg-[var(--secondary)]/60 p-3 ring-1 ring-[var(--border)]">
+                  <div className="flex items-start gap-2.5">
+                    <SettingsSwitch
+                      ariaLabel="Toggle character target scope"
+                      checked={localCharacterScopeEnabled}
+                      onChange={(checked) => {
+                        setLocalCharacterScopeEnabled(checked);
+                        markDirty();
+                      }}
+                      className="mt-0.5 shrink-0 p-0 hover:bg-transparent"
                     />
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center gap-1.5 text-xs font-medium">
+                        <Users size="0.75rem" className={REGEX_FIELD_ICON_CLASS} />
+                        {localizeUi("ui.agents.regexscripteditor.specificCharacters")}
+                        <HelpTooltip
+                          text={localizeUi("ui.agents.regexscripteditor.limitThisScriptToTheSelectedCharactersPromptOnly")}
+                        />
+                      </div>
+                      <div className="mt-0.5 text-[0.625rem] text-[var(--muted-foreground)]">
+                        {localCharacterScopeEnabled
+                          ? localizeUi("ui.agents.regexscripteditor.value1Selected", {
+                              value1: localTargetCharacterIds.length,
+                            })
+                          : localizeUi("ui.agents.regexscripteditor.appliesToAllCharacters")}
+                      </div>
+                    </div>
                   </div>
-                  <div className="mt-0.5 text-[0.625rem] text-[var(--muted-foreground)]">
-                    {localCharacterScopeEnabled
-                      ? localizeUi("ui.agents.regexscripteditor.value1Selected", {
-                          value1: localTargetCharacterIds.length,
-                        })
-                      : localizeUi("ui.agents.regexscripteditor.appliesToAllCharacters")}
-                  </div>
-                </div>
-              </div>
-              {localCharacterScopeEnabled && (
-                <div>
-                  <ScopeTargetPicker
-                    icon={<Users size="0.75rem" />}
-                    options={characterOptions}
-                    selectedIds={localTargetCharacterIds}
-                    addLabel={localizeUi("ui.agents.regexscripteditor.addCharacter")}
-                    emptyLabel={localizeUi("ui.agents.regexscripteditor.noCharactersFound")}
-                    removeLabel={(name) => localizeUi("ui.agents.regexscripteditor.removeValue1", { value1: name })}
-                    onAdd={(id) => {
-                      setLocalTargetCharacterIds((previous) => [...previous, id]);
-                      markDirty();
-                    }}
-                    onRemove={(id) => {
-                      setLocalTargetCharacterIds((previous) => previous.filter((value) => value !== id));
-                      markDirty();
-                    }}
-                  />
-                  {characterScopeError && (
-                    <div className="mt-2 flex items-center gap-1 text-[0.625rem] font-medium text-amber-400">
-                      <AlertCircle size="0.6875rem" /> {characterScopeError}
+                  {localCharacterScopeEnabled && (
+                    <div>
+                      <ScopeTargetPicker
+                        icon={<Users size="0.75rem" />}
+                        options={characterOptions}
+                        selectedIds={localTargetCharacterIds}
+                        addLabel={localizeUi("ui.agents.regexscripteditor.addCharacter")}
+                        emptyLabel={localizeUi("ui.agents.regexscripteditor.noCharactersFound")}
+                        removeLabel={(name) => localizeUi("ui.agents.regexscripteditor.removeValue1", { value1: name })}
+                        onAdd={(id) => {
+                          setLocalTargetCharacterIds((previous) => [...previous, id]);
+                          markDirty();
+                        }}
+                        onRemove={(id) => {
+                          setLocalTargetCharacterIds((previous) => previous.filter((value) => value !== id));
+                          markDirty();
+                        }}
+                      />
+                      {characterScopeError && (
+                        <div className="mt-2 flex items-center gap-1 text-[0.625rem] font-medium text-amber-400">
+                          <AlertCircle size="0.6875rem" /> {characterScopeError}
+                        </div>
+                      )}
                     </div>
                   )}
                 </div>
-              )}
-            </div>
-            <div className="rounded-xl bg-[var(--secondary)]/60 p-3 ring-1 ring-[var(--border)]">
-              <div className="flex items-start gap-2.5">
-                <SettingsSwitch
-                  ariaLabel={localizeUi("ui.agents.regexscripteditor.togglePromptPresetScope")}
-                  checked={localPromptPresetScopeEnabled}
-                  onChange={(checked) => {
-                    setLocalPromptPresetScopeEnabled(checked);
-                    markDirty();
-                  }}
-                  className="mt-0.5 shrink-0 p-0 hover:bg-transparent"
-                />
-                <div className="min-w-0 flex-1">
-                  <div className="flex items-center gap-1.5 text-xs font-medium">
-                    <FileText size="0.75rem" className={REGEX_FIELD_ICON_CLASS} />
-                    {localizeUi("ui.agents.regexscripteditor.specificPromptPresets")}
-                    <HelpTooltip
-                      text={localizeUi("ui.agents.regexscripteditor.limitThisScriptToSelectedPromptPresets")}
+
+                <div className="rounded-xl bg-[var(--secondary)]/60 p-3 ring-1 ring-[var(--border)]">
+                  <div className="flex items-start gap-2.5">
+                    <SettingsSwitch
+                      ariaLabel={localizeUi("ui.agents.regexscripteditor.togglePromptPresetScope")}
+                      checked={localPromptPresetScopeEnabled}
+                      onChange={(checked) => {
+                        setLocalPromptPresetScopeEnabled(checked);
+                        markDirty();
+                      }}
+                      className="mt-0.5 shrink-0 p-0 hover:bg-transparent"
                     />
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center gap-1.5 text-xs font-medium">
+                        <FileText size="0.75rem" className={REGEX_FIELD_ICON_CLASS} />
+                        {localizeUi("ui.agents.regexscripteditor.specificPromptPresets")}
+                        <HelpTooltip
+                          text={localizeUi("ui.agents.regexscripteditor.limitThisScriptToSelectedPromptPresets")}
+                        />
+                      </div>
+                      <div className="mt-0.5 text-[0.625rem] text-[var(--muted-foreground)]">
+                        {localPromptPresetScopeEnabled
+                          ? localizeUi("ui.agents.regexscripteditor.value1Selected", {
+                              value1: localTargetPromptPresetIds.length,
+                            })
+                          : localizeUi("ui.agents.regexscripteditor.appliesToAllPromptPresets")}
+                      </div>
+                    </div>
                   </div>
-                  <div className="mt-0.5 text-[0.625rem] text-[var(--muted-foreground)]">
-                    {localPromptPresetScopeEnabled
-                      ? localizeUi("ui.agents.regexscripteditor.value1Selected", {
-                          value1: localTargetPromptPresetIds.length,
-                        })
-                      : localizeUi("ui.agents.regexscripteditor.appliesToAllPromptPresets")}
-                  </div>
-                </div>
-              </div>
-              {localPromptPresetScopeEnabled && (
-                <div>
-                  <ScopeTargetPicker
-                    icon={<FileText size="0.75rem" />}
-                    options={promptPresetOptions}
-                    selectedIds={localTargetPromptPresetIds}
-                    addLabel={localizeUi("ui.agents.regexscripteditor.addPromptPreset")}
-                    emptyLabel={localizeUi("ui.agents.regexscripteditor.noPromptPresetsFound")}
-                    removeLabel={(name) => localizeUi("ui.agents.regexscripteditor.removeValue1", { value1: name })}
-                    onAdd={(id) => {
-                      setLocalTargetPromptPresetIds((previous) => [...previous, id]);
-                      markDirty();
-                    }}
-                    onRemove={(id) => {
-                      setLocalTargetPromptPresetIds((previous) => previous.filter((value) => value !== id));
-                      markDirty();
-                    }}
-                  />
-                  {promptPresetScopeError && (
-                    <div className="mt-2 flex items-center gap-1 text-[0.625rem] font-medium text-amber-400">
-                      <AlertCircle size="0.6875rem" /> {promptPresetScopeError}
+                  {localPromptPresetScopeEnabled && (
+                    <div>
+                      <ScopeTargetPicker
+                        icon={<FileText size="0.75rem" />}
+                        options={promptPresetOptions}
+                        selectedIds={localTargetPromptPresetIds}
+                        addLabel={localizeUi("ui.agents.regexscripteditor.addPromptPreset")}
+                        emptyLabel={localizeUi("ui.agents.regexscripteditor.noPromptPresetsFound")}
+                        removeLabel={(name) => localizeUi("ui.agents.regexscripteditor.removeValue1", { value1: name })}
+                        onAdd={(id) => {
+                          setLocalTargetPromptPresetIds((previous) => [...previous, id]);
+                          markDirty();
+                        }}
+                        onRemove={(id) => {
+                          setLocalTargetPromptPresetIds((previous) => previous.filter((value) => value !== id));
+                          markDirty();
+                        }}
+                      />
+                      {promptPresetScopeError && (
+                        <div className="mt-2 flex items-center gap-1 text-[0.625rem] font-medium text-amber-400">
+                          <AlertCircle size="0.6875rem" /> {promptPresetScopeError}
+                        </div>
+                      )}
                     </div>
                   )}
                 </div>
-              )}
-            </div>
+              </>
+            ))}
           </FieldGroup>
 
           {/* ── Trim Strings ── */}
@@ -967,9 +1088,15 @@ export function RegexScriptEditor() {
               {/* Apply mode */}
               <div className="space-y-2">
                 <div className="text-xs font-medium">{localizeUi("ui.agents.regexscripteditor.applyMode")}</div>
-                <div className="grid grid-cols-3 gap-2 max-sm:grid-cols-1">
-                  {(Object.entries(APPLY_MODE_META) as [RegexApplyMode, { label: string; description: string }][]).map(
-                    ([mode, meta]) => {
+                {localPurpose === "lorebook_keyword_preprocessor" ? (
+                  <div className="rounded-xl bg-[var(--secondary)]/60 px-3 py-2 text-xs text-[var(--muted-foreground)] ring-1 ring-[var(--border)]">
+                    Runtime: Lorebook keyword scan only
+                  </div>
+                ) : (
+                  <div className="grid grid-cols-3 gap-2 max-sm:grid-cols-1">
+                    {(
+                      Object.entries(APPLY_MODE_META) as [RegexApplyMode, { label: string; description: string }][]
+                    ).map(([mode, meta]) => {
                       const active = localApplyMode === mode;
                       return (
                         <button
@@ -990,9 +1117,9 @@ export function RegexScriptEditor() {
                           <span className="text-[0.5625rem] leading-snug opacity-70">{meta.description}</span>
                         </button>
                       );
-                    },
-                  )}
-                </div>
+                    })}
+                  </div>
+                )}
               </div>
 
               {/* Order */}
@@ -1073,7 +1200,8 @@ export function RegexScriptEditor() {
                 placeholder={localizeUi("ui.agents.regexscripteditor.pasteSampleTextToTest")}
               />
               <p className="text-[0.625rem] text-[var(--muted-foreground)]">
-                {localizeUi("ui.agents.regexscripteditor.patternPreviewOnlyPlacementEnabledStateCharacterScopeAnd")}
+                Pattern preview only: purpose, target lorebooks, placement, enabled state, character scope, prompt preset
+                scope, and depth are evaluated at runtime.
               </p>
               {testInput && (
                 <div className="rounded-xl bg-[var(--card)] p-4 ring-1 ring-[var(--border)]">

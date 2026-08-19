@@ -15,6 +15,7 @@ import type {
 } from "@marinara-engine/shared";
 import { createCharactersStorage } from "../storage/characters.storage.js";
 import { createLorebooksStorage } from "../storage/lorebooks.storage.js";
+import { createRegexScriptsStorage } from "../storage/regex-scripts.storage.js";
 import {
   scanForActivatedEntries,
   lorebookEntryPassesContextFilters,
@@ -27,6 +28,7 @@ import {
   updateTimingStatesForScan,
 } from "./keyword-scanner.js";
 import { applyTokenBudget, processActivatedEntries } from "./prompt-injector.js";
+import { buildLorebookKeywordPreprocessorMap } from "./regex-preprocessor.js";
 
 export interface LorebookScanResult {
   worldInfoBefore: string;
@@ -1123,6 +1125,9 @@ export async function processLorebooks(
     };
   }
 
+  const regexStorage = createRegexScriptsStorage(db);
+  const lorebookKeywordPreprocessors = buildLorebookKeywordPreprocessorMap(await regexStorage.list());
+
   const tokenBudget = options?.tokenBudget ?? LIMITS.DEFAULT_LOREBOOK_TOKEN_BUDGET;
   const timingStates = toTimingStateMap(options?.entryTimingStates);
   const currentMessageIndex = messages.length;
@@ -1159,6 +1164,8 @@ export async function processLorebooks(
     pinnedScanMessages: resolveOpeningPinnedScanMessages(messages, LIMITS.LOREBOOK_DEFAULT_SCAN_DEPTH),
     timingStates,
     currentMessageIndex,
+    lorebookKeywordPreprocessors,
+    recursionPass: false,
     ...(options?.random ? { random: options.random } : {}),
   };
 

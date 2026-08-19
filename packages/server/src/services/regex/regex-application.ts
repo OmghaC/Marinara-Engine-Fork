@@ -19,6 +19,7 @@ type RegexScriptLike = {
   placement?: unknown;
   promptOnly?: unknown;
   applyMode?: unknown;
+  purpose?: unknown;
   targetCharacterIds?: unknown;
   targetPromptPresetIds?: unknown;
   minDepth?: unknown;
@@ -136,6 +137,7 @@ export function applyRegexScriptsToPromptText(
   let result = text;
   for (const script of scripts) {
     if (!isEnabled(script.enabled)) continue;
+    if (script.purpose === "lorebook_keyword_preprocessor") continue;
     const applyMode = getApplyMode(script);
     if (applyMode !== "prompt" && applyMode !== "both") continue;
     const placements = parsePlacement(script.placement);

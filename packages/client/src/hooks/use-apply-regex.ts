@@ -57,8 +57,22 @@ function parseScript(row: RegexScriptRow) {
     }
   })();
   const targetPromptPresetIds: string[] = (() => {
+  try {
+    const parsed = JSON.parse(row.targetPromptPresetIds);
+    return Array.isArray(parsed) ? parsed.filter((entry): entry is string => typeof entry === "string") : [];
+    } catch {
+      return [];
+    }
+  })();
+
+  const purpose =
+    row.purpose === "lorebook_keyword_preprocessor"
+      ? "lorebook_keyword_preprocessor"
+      : "message";
+
+  const lorebookIds: string[] = (() => {
     try {
-      const parsed = JSON.parse(row.targetPromptPresetIds);
+      const parsed = JSON.parse(row.lorebookIds ?? "[]") as unknown;
       return Array.isArray(parsed) ? parsed.filter((entry): entry is string => typeof entry === "string") : [];
     } catch {
       return [];
@@ -72,6 +86,8 @@ function parseScript(row: RegexScriptRow) {
     trimStrings,
     targetCharacterIds,
     targetPromptPresetIds,
+    purpose,
+    lorebookIds,
   };
 }
 
@@ -98,6 +114,7 @@ function applyScripts(
   let result = text;
   for (const script of scripts) {
     if (!script.enabledBool) continue;
+    if (script.purpose !== "message") continue;
     if (!script.placements.includes(placement)) continue;
     // Prompt context is opt-in. Display context runs visual scripts only.
     if (options?.promptOnly) {

@@ -779,8 +779,15 @@ import {
   resolveAndBudgetActivatedLorebookEntries,
   scopeLorebookScanResultToCharacterContext,
 } from "../../packages/server/src/services/lorebook/index.js";
-import { scanForActivatedEntries } from "../../packages/server/src/services/lorebook/keyword-scanner.js";
+import { recursiveScan, scanForActivatedEntries } from "../../packages/server/src/services/lorebook/keyword-scanner.js";
 import { processActivatedEntries } from "../../packages/server/src/services/lorebook/prompt-injector.js";
+import {
+  buildLorebookKeywordPreprocessorMap,
+  preprocessMessagesForLorebook,
+  type LorebookKeywordPreprocessor,
+} from "../../packages/server/src/services/lorebook/regex-preprocessor.js";
+import { vmRegexReplace } from "../../packages/server/src/services/lorebook/regex-timeout.js";
+import { applyRegexScriptsToPromptText } from "../../packages/server/src/services/regex/regex-application.js";
 import {
   parseAssistantWorkspaceAction,
   resolveWorkspaceMutationVerification,
@@ -1941,6 +1948,172 @@ const cases: RegressionCase[] = [
         scanForActivatedEntries(messages, [entry], { scanDepth: 2, pinnedScanMessages: [messages[0]!] }).length,
         1,
       );
+    },
+  },
+  {
+    name: "lorebook keyword preprocessors isolate target books without mutating chat or prompt text",
+    run() {
+      const tracker = [
+        "Crow sits beside Chen.",
+        "<!-- GFX_START -->",
+        "Galina prepares calibration.",
+        "Mokoena investigates Heller.",
+        "<!-- GFX_END -->",
+      ].join("\n");
+      const messages = [{ role: "assistant", content: tracker }];
+      const storageRow = {
+        id: "regex-lorebook-tracker",
+        name: "Remove tracker",
+        enabled: "true",
+        findRegex: "<!-- GFX_START -->[\\s\\S]*?<!-- GFX_END -->",
+        replaceString: "",
+        trimStrings: "[]",
+        placement: '["ai_output"]',
+        flags: "g",
+        promptOnly: "false",
+        applyMode: "display",
+        purpose: "lorebook_keyword_preprocessor",
+        lorebookIds: '["book-characters"]',
+        targetCharacterIds: "[]",
+        order: 0,
+        minDepth: null,
+        maxDepth: null,
+        createdAt: "2026-08-16T00:00:00.000Z",
+        updatedAt: "2026-08-16T00:00:00.000Z",
+      } as any;
+      const preprocessors = buildLorebookKeywordPreprocessorMap([storageRow]);
+
+      const makeEntry = (id: string, lorebookId: string, key: string) =>
+        ({
+          id,
+          lorebookId,
+          name: id,
+          content: `${id} content`,
+          description: "",
+          keys: [key],
+          secondaryKeys: [],
+          enabled: true,
+          constant: false,
+          selective: false,
+          selectiveLogic: "and",
+          probability: null,
+          scanDepth: null,
+          matchWholeWords: false,
+          caseSensitive: false,
+          useRegex: false,
+          characterFilterMode: "any",
+          characterFilterIds: [],
+          characterTagFilterMode: "any",
+          characterTagFilters: [],
+          generationTriggerFilterMode: "any",
+          generationTriggerFilters: [],
+          additionalMatchingSources: [],
+          position: 0,
+          depth: 4,
+          order: 100,
+          role: "system",
+          sticky: null,
+          cooldown: null,
+          delay: null,
+          ephemeral: null,
+          group: "",
+          groupWeight: null,
+          folderId: null,
+          locked: false,
+          preventRecursion: false,
+          excludeRecursion: false,
+          delayUntilRecursion: false,
+          tag: "",
+          relationships: {},
+          dynamicState: {},
+          activationConditions: [],
+          schedule: null,
+          excludeFromVectorization: false,
+          embedding: null,
+        }) as any;
+
+      const activated = scanForActivatedEntries(
+        messages,
+        [
+          makeEntry("crow", "book-characters", "Crow"),
+          makeEntry("galina-character", "book-characters", "Galina"),
+          makeEntry("galina-memory", "book-memory", "Galina"),
+        ],
+        { lorebookKeywordPreprocessors: preprocessors },
+      );
+
+      assert.deepEqual(
+        activated.map((item) => item.entry.id),
+        ["crow", "galina-memory"],
+      );
+      assert.equal(messages[0]?.content, tracker);
+      assert.equal(
+        applyRegexScriptsToPromptText(tracker, [storageRow], "ai_output", 0),
+        tracker,
+        "lorebook preprocessors must not enter the normal prompt regex pipeline",
+      );
+
+      const recursiveEntries = [
+        { ...makeEntry("recursive-a", "book-characters", "Seed"), content: "Recursive Secret" },
+        makeEntry("recursive-b", "book-characters", "Recursive Secret"),
+      ];
+      assert.deepEqual(
+        recursiveScan([{ role: "assistant", content: "Seed" }], recursiveEntries, {
+          lorebookKeywordPreprocessors: preprocessors,
+        }).map((item) => item.entry.id),
+        ["recursive-a", "recursive-b"],
+      );
+    },
+  },
+  {
+    name: "lorebook keyword preprocessors honor placement depth order and safe replacement failures",
+    run() {
+      const scripts: LorebookKeywordPreprocessor[] = [
+        {
+          id: "remove-block",
+          enabled: true,
+          findRegex: "<hide>[\\s\\S]*?</hide>",
+          replaceString: "",
+          trimStrings: [],
+          placement: ["ai_output"],
+          flags: "g",
+          order: 0,
+          minDepth: 0,
+          maxDepth: 1,
+          lorebookIds: ["book"],
+        },
+        {
+          id: "rename",
+          enabled: true,
+          findRegex: "(Crow)",
+          replaceString: "\\U$1\\E",
+          trimStrings: [],
+          placement: ["ai_output"],
+          flags: "g",
+          order: 10,
+          minDepth: null,
+          maxDepth: null,
+          lorebookIds: ["book"],
+        },
+      ];
+      const messages = [
+        { role: "assistant", content: "Crow <hide>old</hide>" },
+        { role: "assistant", content: "Crow <hide>recent</hide>" },
+        { role: "user", content: "Crow <hide>user</hide>" },
+      ];
+
+      const processed = preprocessMessagesForLorebook(messages, scripts);
+      assert.deepEqual(processed, [
+        { role: "assistant", content: "CROW <hide>old</hide>" },
+        { role: "assistant", content: "CROW " },
+        { role: "user", content: "Crow <hide>user</hide>" },
+      ]);
+      assert.deepEqual(messages, [
+        { role: "assistant", content: "Crow <hide>old</hide>" },
+        { role: "assistant", content: "Crow <hide>recent</hide>" },
+        { role: "user", content: "Crow <hide>user</hide>" },
+      ]);
+      assert.equal(vmRegexReplace("(", "g", "unchanged", ""), null);
     },
   },
   {
@@ -3623,6 +3796,21 @@ const cases: RegressionCase[] = [
       assert.equal(createRegexScriptSchema.safeParse({ ...base, applyMode: "both" }).success, true);
       assert.equal(createRegexScriptSchema.safeParse({ ...base, flags: "gg" }).success, false);
       assert.equal(createRegexScriptSchema.safeParse({ ...base, minDepth: 5, maxDepth: 2 }).success, false);
+      const legacyScript = createRegexScriptSchema.parse(base);
+      assert.equal(legacyScript.purpose, "message");
+      assert.deepEqual(legacyScript.lorebookIds, []);
+      assert.equal(
+        createRegexScriptSchema.safeParse({ ...base, purpose: "lorebook_keyword_preprocessor" }).success,
+        false,
+      );
+      assert.equal(
+        createRegexScriptSchema.safeParse({
+          ...base,
+          purpose: "lorebook_keyword_preprocessor",
+          lorebookIds: ["book-characters"],
+        }).success,
+        true,
+      );
     },
   },
   {

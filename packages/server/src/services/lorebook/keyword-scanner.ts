@@ -16,6 +16,7 @@ import { LIMITS, testPrimaryKeys, testSecondaryKeys } from "@marinara-engine/sha
 import { logger } from "../../lib/logger.js";
 import { calibrateLorebookSimilarity } from "./embeddings.js";
 import { vmRegexExecutor } from "./regex-timeout.js";
+import { preprocessMessagesForLorebook, type LorebookKeywordPreprocessor } from "./regex-preprocessor.js";
 
 /** Compute cosine similarity between two vectors. Returns 0 for empty/mismatched vectors. */
 function cosineSimilarity(a: number[], b: number[]): number {
@@ -438,6 +439,11 @@ export interface ScanOptions {
   pinnedScanMessages?: ScanMessage[];
   /** Ignore sticky/cooldown/delay runtime state for preview/debug scans. */
   ignoreTiming?: boolean;
+  /**
+   * Regex transforms applied only to a temporary copy used for keyword
+   * activation. Never mutate prompt or display messages.
+   */
+  lorebookKeywordPreprocessors?: ReadonlyMap<string, readonly LorebookKeywordPreprocessor[]>;
   /** True while scanning content surfaced by a prior lorebook activation. */
   recursionPass?: boolean;
   /** Shared per-generation probability rolls, including recursive scan passes. */
@@ -472,6 +478,7 @@ export function scanForActivatedEntries(
     additionalMatchingSourceText = {},
     pinnedScanMessages = [],
     ignoreTiming = false,
+    lorebookKeywordPreprocessors,
     recursionPass = false,
     probabilityDecisions = new Map<string, boolean>(),
     random = Math.random,
@@ -491,11 +498,22 @@ export function scanForActivatedEntries(
     return baseText ? `${baseText}\n${pinnedScanText}` : pinnedScanText;
   };
 
-  // Build the text to scan from recent messages
-  const messagesToScan = scanDepth > 0 ? messages.slice(-scanDepth) : messages;
-  const combinedText = appendPinnedScanText(messagesToScan.map((m) => m.content).join("\n"));
-  const latestUserMessage = [...messages].reverse().find((message) => message.role === "user");
-  const latestUserText = latestUserMessage?.content ?? "";
+  const preprocessedMessagesByLorebookId = new Map<string, ScanMessage[]>();
+  const getMessagesForLorebook = (lorebookId: string): readonly ScanMessage[] => {
+    if (recursionPass) return messages;
+    const scripts = lorebookKeywordPreprocessors?.get(lorebookId);
+    if (!scripts?.length) return messages;
+    const cached = preprocessedMessagesByLorebookId.get(lorebookId);
+    if (cached) return cached;
+    const processed = preprocessMessagesForLorebook(messages, scripts);
+    preprocessedMessagesByLorebookId.set(lorebookId, processed);
+    return processed;
+  };
+  const getScanText = (sourceMessages: readonly ScanMessage[], depth: number, includePinned = true): string => {
+    const selected = depth > 0 ? sourceMessages.slice(-depth) : sourceMessages;
+    return appendPinnedScanText(selected.map((message) => message.content).join("\n"), includePinned);
+  };
+  const rawLatestUserText = [...messages].reverse().find((message) => message.role === "user")?.content ?? "";
 
   const activated: ActivatedEntry[] = [];
   const activatedIds = new Set<string>();
@@ -506,24 +524,22 @@ export function scanForActivatedEntries(
     probabilityDecisions.set(entry.id, passes);
     return passes;
   };
-  const getEntryScanText = (entry: LorebookEntry) => {
+  const getEntryScanContext = (entry: LorebookEntry) => {
+    const sourceMessages = getMessagesForLorebook(entry.lorebookId);
     // Per-entry scan depth:
     //   0    = explicit "scan all" (deliberate user choice) — scan full history
     //   > 0  = scan that many recent messages
     //   null = inherit the bounded global default (combinedText)
     const baseEntryScanText =
       entry.scanDepth === 0
-        ? appendPinnedScanText(messages.map((m) => m.content).join("\n"), false)
+        ? getScanText(sourceMessages, 0, false)
         : entry.scanDepth !== null && entry.scanDepth > 0
-          ? appendPinnedScanText(
-              messages
-                .slice(-entry.scanDepth)
-                .map((m) => m.content)
-                .join("\n"),
-            )
-          : combinedText;
+          ? getScanText(sourceMessages, entry.scanDepth)
+          : getScanText(sourceMessages, scanDepth);
     const extraMatchingText = getAdditionalMatchingText(entry, additionalMatchingSourceText);
-    return extraMatchingText ? `${baseEntryScanText}\n${extraMatchingText}` : baseEntryScanText;
+    const entryScanText = extraMatchingText ? `${baseEntryScanText}\n${extraMatchingText}` : baseEntryScanText;
+    const latestUserText = [...sourceMessages].reverse().find((message) => message.role === "user")?.content ?? "";
+    return { entryScanText, latestUserText };
   };
 
   for (const entry of entries) {
@@ -561,7 +577,7 @@ export function scanForActivatedEntries(
       continue;
     }
 
-    const entryScanText = getEntryScanText(entry);
+    const { entryScanText, latestUserText } = getEntryScanContext(entry);
     const matchOptions = {
       useRegex: entry.useRegex,
       matchWholeWords: entry.matchWholeWords,
@@ -643,7 +659,7 @@ export function scanForActivatedEntries(
         similarity >= threshold,
       );
       if (similarity >= threshold) {
-        const entryScanText = getEntryScanText(entry);
+        const { entryScanText } = getEntryScanContext(entry);
         const matchOptions = {
           useRegex: entry.useRegex,
           matchWholeWords: entry.matchWholeWords,
@@ -674,7 +690,7 @@ export function scanForActivatedEntries(
         // Semantic candidates describe the same current scan context as a key
         // matched in the latest user turn. Giving both this marker keeps the
         // budget selector neutral between keyword and vector activation.
-        matchedCurrentContext: latestUserText.length > 0,
+        matchedCurrentContext: rawLatestUserText.length > 0,
         injectionOrder: candidate.entry.order,
         activationSources: [recursionPass ? "recursive" : "semantic"],
       });
@@ -702,7 +718,7 @@ export function recursiveScan(
   maxDepth: number = 3,
 ): ActivatedEntry[] {
   const probabilityDecisions = options.probabilityDecisions ?? new Map<string, boolean>();
-  const scanOptions = { ...options, probabilityDecisions };
+  const scanOptions = { ...options, probabilityDecisions, recursionPass: false };
   const allActivated = scanForActivatedEntries(messages, entries, scanOptions);
   const activatedIds = new Set(allActivated.map((a) => a.entry.id));
   let newlyActivated = allActivated;
