@@ -3,7 +3,7 @@ import { Modal } from "./Modal";
 import { cn } from "../../lib/utils";
 import { useTranslation as useUiTranslation } from "react-i18next";
 
-export type ExportFormatChoice = "native" | "compatible" | "compatible-png";
+export type ExportFormatChoice = "native" | "compatible" | "compatible-png" | "raw";
 
 interface ExportFormatDialogProps {
   open: boolean;
@@ -13,6 +13,8 @@ interface ExportFormatDialogProps {
   compatibleDescription?: string;
   pngDescription?: string;
   showPngOption?: boolean;
+  showRawOption?: boolean;
+  rawDescription?: string;
   onClose: () => void;
   onSelect: (format: ExportFormatChoice) => void;
 }
@@ -24,7 +26,9 @@ export function ExportFormatDialog({
   nativeDescription = "Keeps Marinara-specific fields, folders, metadata, and import fidelity.",
   compatibleDescription = "Uses folderless, platform-friendly JSON where possible for tools like SillyTavern and Chub.",
   pngDescription = "Chara Card V2 PNG with the avatar baked in — works in SillyTavern, Chub, and Risu.",
+  rawDescription = "Exports only lorebook entry names and contents as plain readable text.",
   showPngOption = false,
+  showRawOption = false,
   onClose,
   onSelect,
 }: ExportFormatDialogProps) {
@@ -34,13 +38,27 @@ export function ExportFormatDialog({
     label: string;
     icon: typeof Layers;
     description: string;
-  }> = [
-    { id: "native", label: "Marinara Native", icon: Layers, description: nativeDescription },
-    { id: "compatible", label: "Compatible JSON", icon: FileJson, description: compatibleDescription },
-    ...(showPngOption
-      ? [{ id: "compatible-png" as const, label: "Compatible PNG Card", icon: ImageDown, description: pngDescription }]
-      : []),
-  ];
+    }> = 
+    [
+      { id: "native", label: "Marinara Native", icon: Layers, description: nativeDescription },
+      { id: "compatible", label: "Compatible JSON", icon: FileJson, description: compatibleDescription },
+      ...(showPngOption
+        ? [{
+            id: "compatible-png" as const,
+            label: "Compatible PNG Card",
+            icon: ImageDown,
+            description: pngDescription,
+          }]
+        : []),
+      ...(showRawOption
+        ? [{
+            id: "raw" as const,
+            label: "RAW Text",
+            icon: FileJson,
+            description: rawDescription,
+          }]
+        : []),
+    ];
   const gridColumns = options.length === 3 ? "sm:grid-cols-3" : "sm:grid-cols-2";
 
   return (

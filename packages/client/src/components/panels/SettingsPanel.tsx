@@ -7448,7 +7448,7 @@ function AdvancedSettings() {
   };
 
   const handleExportProfileChoice = (format: ExportFormatChoice) => {
-    if (format === "compatible-png") return;
+    if (format !== "native" && format !== "compatible") return;
     void handleExportProfile(format);
   };
 

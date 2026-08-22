@@ -1803,6 +1803,7 @@ export function LorebookEditor() {
         description={localizeUi(
           "ui.lorebooks.lorebookeditor.nativeKeepsMarinaraFoldersAndEntryFieldsCompatibleExports",
         )}
+        showRawOption
         onClose={() => setExportDialogOpen(false)}
         onSelect={(format: ExportFormatChoice) => {
           if (!lorebookId) return;

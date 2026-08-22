@@ -79,7 +79,7 @@ function toSafeExportName(name: string, fallback: string) {
   return sanitized || fallback;
 }
 
-type ExportFormat = "native" | "compatible";
+type ExportFormat = "native" | "compatible" | "raw";
 type EntryTransferOperation = "copy" | "move";
 
 function parseImageUpload(image: string): { buffer: Buffer; hintedExt: string } {
@@ -104,9 +104,12 @@ function getSafeLorebookImagePath(filename: string): string | null {
   }
 }
 
-function resolveExportFormat(query: unknown, fallback: ExportFormat = "native"): ExportFormat {
-  const raw = query && typeof query === "object" ? (query as Record<string, unknown>).format : undefined;
-  return raw === "compatible" ? "compatible" : fallback;
+function resolveExportFormat(query: unknown, fallback: ExportFormat = "native",): ExportFormat {
+  const format = query && typeof query === "object" ? (query as Record<string, unknown>).format : undefined;
+  if (format === "compatible" || format === "raw") {
+    return format;
+  }
+  return fallback;
 }
 
 function asStringArray(value: unknown): string[] {
@@ -343,6 +346,19 @@ function buildCompatibleLorebookExport(lb: Record<string, unknown>, entries: Arr
     entries: exportedEntries,
   };
 }
+function buildRawLorebookExport(entries: Array<Record<string, unknown>>): string {
+  return entries
+    .map((entry, index) => {
+      const name =
+        String(entry.name ?? "").trim() ||
+        `Entry ${index + 1}`;
+
+      const content = String(entry.content ?? "").trim();
+
+      return `# ${name}\n${content}`;
+    })
+    .join("\n\n");
+}
 
 function buildTransferredEntryInput(
   entry: LorebookEntry,
@@ -526,6 +542,17 @@ export async function lorebooksRoutes(app: FastifyInstance) {
           `attachment; filename="${encodeURIComponent(String(lb.name || "lorebook"))}.json"`,
         )
         .send(buildCompatibleLorebookExport(lb, entries));
+    }
+    if(format === "raw"){
+       return reply
+      .header("Content-Type", "text/plain; charset=utf-8")
+      .header(
+        "Content-Disposition",
+        `attachment; filename="${encodeURIComponent(
+          String(lb.name || "lorebook"),
+        )}.txt"`,
+      )
+      .send(buildRawLorebookExport(entries));
     }
     const envelope: ExportEnvelope = {
       type: "marinara_lorebook",
