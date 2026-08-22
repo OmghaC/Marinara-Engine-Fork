@@ -50,6 +50,7 @@ import { useSidecarStore } from "../../stores/sidecar.store";
 import {
   ArrowLeft,
   Save,
+  Upload,
   BookOpen,
   FileText,
   Plus,
@@ -76,7 +77,7 @@ import {
   FlaskConical,
   FolderPlus,
   RefreshCw,
-  Info,
+  Info
 } from "lucide-react";
 import { cn, copyToClipboard } from "../../lib/utils";
 import { HelpTooltip } from "../ui/HelpTooltip";
@@ -401,6 +402,7 @@ function entryStatusSortRank(entry: LorebookEntry): number {
 export function LorebookEditor() {
   const { t: localizeUi } = useUiTranslation();
   const { t } = useTranslation();
+  const queryClient = useQueryClient();
   const lorebookId = useUIStore((s) => s.lorebookDetailId);
   const closeDetail = useUIStore((s) => s.closeLorebookDetail);
   const activeChat = useChatStore((s) => s.activeChat);
@@ -496,6 +498,8 @@ export function LorebookEditor() {
   const formRevisionRef = useRef(0);
   const saveInFlightRef = useRef<Promise<boolean> | null>(null);
   const [exportDialogOpen, setExportDialogOpen] = useState(false);
+  const rawImportInputRef = useRef<HTMLInputElement | null>(null);
+  const [importingRaw, setImportingRaw] = useState(false);
   const setEditorDirty = useUIStore((s) => s.setEditorDirty);
   useEffect(() => {
     setEditorDirty(lorebookDirty);
@@ -1082,7 +1086,7 @@ export function LorebookEditor() {
         return;
       }
       // Otherwise nest inside this folder when legal; if not, let the event bubble
-      // so an ancestor body (or nothing) claims it instead of a dead "no-drop".
+      // so an ancestor body (or nothing) claims it instead of a dead "no-drop".`
       if (!canReparentFolder(folders, dragged.id, folderId).ok) return;
       e.preventDefault();
       e.stopPropagation();
@@ -1600,6 +1604,56 @@ export function LorebookEditor() {
     }
   }, [lorebookId, isError, closeDetail, localizeUi]);
 
+  const handleRawImportFile = useCallback(
+    async (file: File | null) => {
+      if (!file || !lorebookId || importingRaw) return;
+
+      setImportingRaw(true);
+
+      try {
+        const content = await file.text();
+
+        const result = await api.post<{
+          parsed: number;
+          updated: number;
+          unchanged: number;
+          notFound: string[];
+        }>(`/lorebooks/${lorebookId}/import-raw`, {
+          content,
+        });
+
+        await Promise.all([
+          queryClient.invalidateQueries({
+            queryKey: lorebookKeys.entries(lorebookId),
+          }),
+          queryClient.invalidateQueries({
+            queryKey: lorebookKeys.active(),
+          }),
+        ]);
+
+        const parts = [
+          `${result.updated} updated`,
+          `${result.unchanged} unchanged`,
+        ];
+
+        if (result.notFound.length > 0) {
+          parts.push(`${result.notFound.length} not found`);
+        }
+
+        toast.success(`RAW import complete: ${parts.join(", ")}`);
+      } catch (error) {
+        toast.error(
+          error instanceof Error
+            ? error.message
+            : "Failed to import RAW lorebook",
+        );
+      } finally {
+        setImportingRaw(false);
+      }
+    },
+    [importingRaw, lorebookId, queryClient],
+  );
+
   const handleDelete = useCallback(async () => {
     if (!lorebookId) return;
     if (
@@ -1953,6 +2007,29 @@ export function LorebookEditor() {
               />
               <rect x="3" y="15" width="14" height="2" rx="1" fill="currentColor" />
             </svg>
+          </button>
+          <input
+            ref={rawImportInputRef}
+            type="file"
+            accept=".txt,text/plain"
+            className="hidden"
+            onChange={(event) => {
+              const file = event.target.files?.[0] ?? null;
+              void handleRawImportFile(file);
+              event.target.value = "";
+            }}
+          />
+          <button
+            onClick={() => rawImportInputRef.current?.click()}
+            disabled={importingRaw}
+            className="mari-editor-action inline-flex disabled:opacity-50"
+            title={importingRaw ? "Importing RAW..." : "Import RAW"}
+          >
+            {importingRaw ? (
+              <Loader2 size="0.875rem" className="animate-spin" />
+            ) : (
+              <Upload size="0.875rem" />
+            )}
           </button>
           <button
             onClick={handleDelete}

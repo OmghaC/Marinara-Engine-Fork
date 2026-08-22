@@ -372,6 +372,84 @@ function buildRawLorebookExport(entries: Array<Record<string, unknown>>): string
     .join("\n\n");
 }
 
+type RawLorebookEntry = {
+  name: string;
+  content: string;
+};
+
+function parseRawLorebookImport(raw: string): RawLorebookEntry[] {
+  const lines = raw.replace(/\r\n?/g, "\n").split("\n");
+
+  const entries: RawLorebookEntry[] = [];
+
+  let currentName: string | null = null;
+  let currentContent: string[] = [];
+
+  const markerRegex =
+    /^@@MARINARA_ENTRY\s+("(?:\\.|[^"\\])*")\s*$/;
+
+  const flushCurrentEntry = () => {
+    if (currentName === null) return;
+
+    entries.push({
+      name: currentName,
+      content: currentContent.join("\n").trim(),
+    });
+
+    currentName = null;
+    currentContent = [];
+  };
+
+  for (const line of lines) {
+    const markerMatch = line.match(markerRegex);
+
+    if (markerMatch) {
+      flushCurrentEntry();
+
+      const encodedName = markerMatch[1];
+
+      if (!encodedName) {
+        throw new Error("RAW entry marker has no valid name");
+      }
+
+      const parsedName = JSON.parse(encodedName) as unknown;
+
+      if (typeof parsedName !== "string" || !parsedName.trim()) {
+        throw new Error("RAW entry has an invalid name");
+      }
+
+      currentName = parsedName.trim();
+      continue;
+    }
+
+    if (currentName === null) {
+      // Pozwalamy tylko na whitespace przed pierwszym wpisem.
+      if (line.trim()) {
+        throw new Error(
+          "Unexpected content before the first @@MARINARA_ENTRY marker",
+        );
+      }
+
+      continue;
+    }
+
+    // Reverse escaping performed by buildRawLorebookExport().
+    if (line.startsWith(`\\${RAW_ENTRY_MARKER}`)) {
+      currentContent.push(line.slice(1));
+    } else {
+      currentContent.push(line);
+    }
+  }
+
+  flushCurrentEntry();
+
+  if (entries.length === 0) {
+    throw new Error("No RAW lorebook entries found");
+  }
+
+  return entries;
+}
+
 function buildTransferredEntryInput(
   entry: LorebookEntry,
   targetLorebookId: string,
@@ -579,6 +657,86 @@ export async function lorebooksRoutes(app: FastifyInstance) {
       )
       .send(envelope);
   });
+
+  app.post<{ Params: { id: string } }>(
+    "/:id/import-raw",
+    async (req, reply) => {
+      const lorebook = await storage.getById(req.params.id);
+
+      if (!lorebook) {
+        return reply.status(404).send({
+          error: "Lorebook not found",
+        });
+      }
+
+      const body = req.body as { content?: unknown };
+
+      if (typeof body.content !== "string") {
+        return reply.status(400).send({
+          error: "RAW content is required",
+        });
+      }
+
+      let importedEntries: RawLorebookEntry[];
+
+      try {
+        importedEntries = parseRawLorebookImport(body.content);
+      } catch (error) {
+        return reply.status(400).send({
+          error:
+            error instanceof Error
+              ? error.message
+              : "Invalid RAW lorebook format",
+        });
+      }
+
+      const existingEntries = (await storage.listEntries(
+        req.params.id,
+      )) as LorebookEntry[];
+
+      const existingByName = new Map(
+        existingEntries.map((entry) => [
+          entry.name.trim(),
+          entry,
+        ]),
+      );
+
+      let updated = 0;
+      let unchanged = 0;
+      const notFound: string[] = [];
+
+      for (const importedEntry of importedEntries) {
+        const existing = existingByName.get(importedEntry.name.trim());
+
+        if (!existing) {
+          notFound.push(importedEntry.name);
+          continue;
+        }
+
+        if (existing.content === importedEntry.content) {
+          unchanged++;
+          continue;
+        }
+
+        await storage.updateEntry(existing.id, {
+          content: importedEntry.content,
+        });
+
+        updated++;
+      }
+
+      if (updated > 0) {
+        await syncCharacterBookFromLorebook(app.db, req.params.id);
+      }
+
+      return {
+        parsed: importedEntries.length,
+        updated,
+        unchanged,
+        notFound,
+      };
+    },
+  );
 
   app.post("/export-bulk", async (req, reply) => {
     const { ids, format = "native" } = req.body as { ids?: string[]; format?: ExportFormat };
