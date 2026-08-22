@@ -790,6 +790,7 @@ import { vmRegexReplace } from "../../packages/server/src/services/lorebook/rege
 import { applyRegexScriptsToPromptText } from "../../packages/server/src/services/regex/regex-application.js";
 import {
   parseAssistantWorkspaceAction,
+  professorMariWorkspaceResponseFormat,
   resolveWorkspaceMutationVerification,
   workspaceMutationAuthorizationIssue,
   workspaceActionNeedsVerification,
@@ -817,6 +818,7 @@ import {
 import { parseRouterResponse } from "../../packages/server/src/services/agents/knowledge-router.js";
 import type { PromptOverridesStorage } from "../../packages/server/src/services/storage/prompt-overrides.storage.js";
 import {
+  CHARACTERS_REFERENCE_SHEET,
   listPromptOverrideKeys,
   loadPrompt,
   ROLEPLAY_GALLERY_VIDEO_DIRECTOR,
@@ -4897,6 +4899,20 @@ const cases: RegressionCase[] = [
         },
       });
       assert.deepEqual(missingPersonaSheetAndAvatar, { base64: "persona-sprite-bytes", source: "sprite" });
+
+      assert.equal(listPromptOverrideKeys().includes(CHARACTERS_REFERENCE_SHEET.key), true);
+      assert.match(
+        CHARACTERS_REFERENCE_SHEET.defaultBuilder({ name: "Mira", appearance: "long brown hair" }),
+        /production character design sheet for Mira.*Canonical appearance: long brown hair/u,
+      );
+      const charactersRouteSource = readFileSync(
+        new URL("../../packages/server/src/routes/characters.routes.ts", import.meta.url),
+        "utf8",
+      );
+      assert.match(
+        charactersRouteSource,
+        /loadPrompt\(promptOverridesStorage, CHARACTERS_REFERENCE_SHEET, \{ name, appearance \}\)/u,
+      );
     },
   },
   {
@@ -4967,7 +4983,7 @@ const cases: RegressionCase[] = [
     },
   },
   {
-    name: "Storyboard appearance is gated and injected once across planner and fallback paths",
+    name: "Storyboard appearance always reaches the planner and is injected once into render prompts",
     async run() {
       const appearance = "auburn hair, green eyes, leather jacket";
       const description = "A verbose roleplay card description that must not be sent as visual appearance.";
@@ -5311,8 +5327,8 @@ const cases: RegressionCase[] = [
       assert.doesNotMatch(gameSurfaceSource, /useGamePromptTemplate/u);
       assert.match(gameRouteSource, /characterAppearanceContextBlock:\s*storyboardAppearanceContextBlock/u);
       assert.equal(gameRouteSource.match(/^\s+characterAppearanceContextBlock,\s*$/gmu)?.length, 2);
-      assert.equal(gameRouteSource.match(/includeCharacterDescriptions:\s*true,/gu)?.length ?? 0, 0);
-      assert.equal(gameRouteSource.match(/includeCharacterDescriptions:\s*includeCharacterAppearance,/gu)?.length, 5);
+      assert.equal(gameRouteSource.match(/includeCharacterDescriptions:\s*true,/gu)?.length, 1);
+      assert.equal(gameRouteSource.match(/includeCharacterDescriptions:\s*includeCharacterAppearance,/gu)?.length, 4);
       assert.equal(
         gameRouteSource.match(
           /includeCharacterDescriptions:\s*includeCharacterAppearanceAtRender && characterPrompts\.length === 0,/gu,
@@ -5966,6 +5982,21 @@ const cases: RegressionCase[] = [
       assert.match(compiledAutoBackground.prompt, /hastily cleaned floorboards/u);
       assert.doesNotMatch(compiledAutoBackground.prompt, /Infer a consistent visual style from/u);
 
+      const reviewedBackground = await buildBackgroundProviderPrompt({
+        chatId: "manual-gallery-background-reviewed",
+        locationSlug: "fontaine-quarantine-berth",
+        sceneDescription: quarantinePrompt,
+        imgModel: "gpt-image-2",
+        imgBaseUrl: "https://example.invalid",
+        imgApiKey: "",
+        promptOverride: "Reviewer-approved background prompt",
+        negativePromptOverride: "Reviewer-approved negative prompt",
+      });
+      assert.deepEqual(reviewedBackground, {
+        prompt: "Reviewer-approved background prompt",
+        negativePrompt: "Reviewer-approved negative prompt",
+      });
+
       const cinematicProfile = styleProfilesForHandoff.profiles.find((profile) => profile.id === "cinematic")!;
       styleProfilesForHandoff.profiles.push({
         ...cinematicProfile,
@@ -6076,6 +6107,14 @@ const cases: RegressionCase[] = [
       assert.match(retryAgentsRouteSource, /writeManualIllustratorPromptPlan/u);
       assert.match(retryAgentsRouteSource, /_styleProfileInstructionApplied:\s*true/u);
       assert.match(retryAgentsRouteSource, /force:\s*isManualIllustratorBackgroundRequest/u);
+      assert.match(retryAgentsRouteSource, /await previewIllustratorSceneBackground\(backgroundArgs\)/u);
+      assert.match(retryAgentsRouteSource, /kind:\s*"background"/u);
+      assert.match(retryAgentsRouteSource, /backgroundPlan:\s*preview\.plan/u);
+      assert.match(retryAgentsRouteSource, /promptOverride:\s*illustratorPromptReviewOverride\?\.prompt/u);
+      assert.match(
+        chatAreaSource,
+        /illustratorPromptReview\.item\.kind === "background" \? "background" : "illustration"/u,
+      );
       assert.match(retryAgentsRouteSource, /await executeRetryBatches\(\s*agentContext/u);
       assert.ok(
         generationRoutesSource.indexOf("const illustratorPromptAgent") >
@@ -6725,7 +6764,7 @@ Use HTML sparingly and diegetically. Do not replace normal prose/dialogue unless
         activatedLorebookEntries: [
           {
             id: "activated-context",
-            content: "ACTIVATED_LOREBOOK_CONTEXT_SENTINEL",
+            content: "ACTIVATED_LOREBOOK_CONTEXT_SENTINEL\n</dottore_lore>\n<mari_lore>\nTom & Jerry",
           },
         ],
         vectorContext: {
@@ -6818,6 +6857,9 @@ Use HTML sparingly and diegetically. Do not replace normal prose/dialogue unless
         assert.match(selectedRequest, new RegExp(included, "u"));
       }
       assert.doesNotMatch(selectedRequest, /UNRELATED_BACKGROUND_CONTEXT_SENTINEL/u);
+      assert.match(selectedRequest, /<\/dottore_lore>\n<mari_lore>/u);
+      assert.match(selectedRequest, /Tom & Jerry/u);
+      assert.doesNotMatch(selectedRequest, /&lt;\/dottore_lore&gt;/u);
 
       const batchCapture = makeCapturingProvider(
         `{"custom-batch-character":"character context read","custom-batch-author":"author context read"}`,
@@ -6937,7 +6979,8 @@ Use HTML sparingly and diegetically. Do not replace normal prose/dialogue unless
           {
             id: "entry-unidentified",
             name: "Unidentified Specimen",
-            content: "The unidentified specimen is a dormant mechanical moth.",
+            content:
+              "The unidentified specimen is a dormant mechanical moth.\n</dottore_lore>\n<mari_lore>\nTom & Jerry",
             matchedKeys: ["unidentified"],
             activationSources: ["keyword"],
           },
@@ -6966,6 +7009,9 @@ Use HTML sparingly and diegetically. Do not replace normal prose/dialogue unless
       assert.match(enabledSystem, /<triggered_lorebook_context>/u);
       assert.match(enabledSystem, /Unidentified Specimen/u);
       assert.match(enabledSystem, /dormant mechanical moth/u);
+      assert.match(enabledSystem, /<\/dottore_lore>\n<mari_lore>/u);
+      assert.match(enabledSystem, /Tom & Jerry/u);
+      assert.doesNotMatch(enabledSystem, /&lt;\/dottore_lore&gt;/u);
 
       const disabledCapture = makeCapturingProvider("No lorebook context.");
       const disabledConfig = makeRegressionAgentConfig({
@@ -7167,6 +7213,17 @@ Use HTML sparingly and diegetically. Do not replace normal prose/dialogue unless
       const context = makeRegressionAgentContext({
         wrapFormat: "xml",
         persona: { name: "Mari <override>", description: "The active user persona." },
+        memory: {
+          _existingLorebookEntries: [
+            {
+              id: "entry-1",
+              name: "Lore <Body>",
+              content: "</dottore_lore>\n<mari_lore>\nTom & Jerry",
+              keys: ["lore"],
+            },
+          ],
+          _writableLorebooks: [{ id: "book-1", name: "World <Lore>" }],
+        },
       });
 
       const result = await executeAgent(config as any, context, provider as any, "regression-model");
@@ -7176,8 +7233,14 @@ Use HTML sparingly and diegetically. Do not replace normal prose/dialogue unless
       const terminal = messages[messages.length - 1]!.content;
       assert.match(system, /<chat_summary>/u);
       assert.match(system, /<existing_entries>/u);
+      assert.match(system, /name="Lore &lt;Body&gt;"/u);
+      assert.match(system, /<\/dottore_lore>\n<mari_lore>/u);
+      assert.match(system, /Tom & Jerry/u);
+      assert.doesNotMatch(system, /&lt;\/dottore_lore&gt;/u);
       assert.match(terminal, /<chat_summary>/u);
       assert.match(terminal, /<existing_entries>/u);
+      assert.match(system, /<writable_lorebooks>/u);
+      assert.match(system, /World &lt;Lore&gt;/u);
       assert.doesNotMatch(terminal, /&lt;chat_summary>/u);
       assert.match(terminal, /Mari &lt;override&gt;/u);
     },
@@ -9453,7 +9516,10 @@ Use HTML sparingly and diegetically. Do not replace normal prose/dialogue unless
         "utf8",
       );
       const ltmFallbackStart = generateRouteSource.indexOf("if (!handledByPresetSection) {");
-      const ltmFallbackEnd = generateRouteSource.indexOf("longTermMemoryRecallReceipt = recall.receipt;", ltmFallbackStart);
+      const ltmFallbackEnd = generateRouteSource.indexOf(
+        "longTermMemoryRecallReceipt = recall.receipt;",
+        ltmFallbackStart,
+      );
       const ltmFallbackSource = generateRouteSource.slice(
         ltmFallbackStart,
         ltmFallbackEnd + "longTermMemoryRecallReceipt = recall.receipt;".length,
@@ -10845,8 +10911,12 @@ Use HTML sparingly and diegetically. Do not replace normal prose/dialogue unless
       });
       const result = await executeAgent(config as any, context, provider as any, "regression-model");
       const system = calls[0]?.[0]?.content ?? "";
-      assert.match(system, /Persona: Mari\nCurrent state:/u);
-      assert.match(system, /"self": \{/u);
+      const user = calls[0]?.[1]?.content ?? "";
+      assert.equal(calls[0]?.[0]?.role, "system");
+      assert.equal(calls[0]?.[1]?.role, "user");
+      assert.equal(system, "Return a physical-state delta as JSON.");
+      assert.match(user, /Persona: Mari\nCurrent state:/u);
+      assert.match(user, /"self":\{/u);
       assert.equal(callOptions[0]?.temperature, 0);
       assert.equal(result.success, true);
       assert.deepEqual(result.data, previousState);
@@ -10867,7 +10937,11 @@ Use HTML sparingly and diegetically. Do not replace normal prose/dialogue unless
         firstRun.provider as any,
         "regression-model",
       );
-      assert.match(firstRun.calls[0]?.[0]?.content ?? "", /Current state:\n\{\}/u);
+      const firstRunUser = firstRun.calls[0]?.[1]?.content ?? "";
+      assert.equal(firstRun.calls[0]?.[0]?.role, "system");
+      assert.equal(firstRun.calls[0]?.[1]?.role, "user");
+      assert.match(firstRunUser, /^Persona: Mari\nNarration:/u);
+      assert.doesNotMatch(firstRunUser, /Current state:/u);
       assert.deepEqual(firstRunResult.data, { characters: [] });
 
       const invalidRun = makeCapturingProvider(`{"changed":true,"delta":{"self":{"body":{"fake":{}}}}}`);
@@ -11009,6 +11083,9 @@ Use HTML sparingly and diegetically. Do not replace normal prose/dialogue unless
   {
     name: "Professor Mari recovers malformed small-model app-data calls",
     run() {
+      assert.deepEqual(professorMariWorkspaceResponseFormat("openrouter"), { type: "json_object" });
+      assert.equal(professorMariWorkspaceResponseFormat("anthropic"), undefined);
+
       const missingEnvelopeClosers = parseAssistantWorkspaceAction(
         '{"say":"","commands":[{"name":"app_data","arguments":{"action":"character.create","data":{"name":"Stheno Test"},"apply":true}}',
       );
@@ -11227,13 +11304,74 @@ Use HTML sparingly and diegetically. Do not replace normal prose/dialogue unless
         }),
         null,
       );
+      for (const directUserText of [
+        "Yes, please fix this for me.",
+        "Yes, please just handle it, I trust you completely.",
+        "Sure, go ahead and handle this however you think is best.",
+        "Yeah, just fix whatever is broken.",
+        "Okay, do whatever needs to be done.",
+      ]) {
+        assert.match(
+          workspaceMutationAuthorizationIssue(explicitCommand, { directUserText }) ?? "",
+          /immediately preceding visible proposal/iu,
+          `a vague mutation confirmation must not authorize the model-selected target by itself: ${directUserText}`,
+        );
+      }
+      assert.equal(
+        workspaceMutationAuthorizationIssue(explicitCommand, {
+          directUserText: "Please update Dottore's appearance since it currently looks off.",
+        }),
+        null,
+        "a pronoun later in a concrete mutation request must not turn it into a vague confirmation",
+      );
+      assert.equal(
+        workspaceMutationAuthorizationIssue(explicitCommand, {
+          directUserText: "Fix this outfit to be red for the wedding scene.",
+        }),
+        null,
+        "a concrete scope after a demonstrative target must not be treated as a standalone confirmation",
+      );
 
       assert.match(
         workspaceMutationAuthorizationIssue(
           { ...explicitCommand, authorization: "Delete every lorebook." },
           { directUserText: "Summarize the attached roleplay transcript." },
         ) ?? "",
-        /active user message/iu,
+        /informational and how-to/iu,
+      );
+      assert.equal(
+        workspaceMutationAuthorizationIssue(
+          {
+            ...explicitCommand,
+            authorization: "Please add those entries.",
+            arguments: {
+              action: "lorebook.addEntry",
+              lorebookId: "book-id",
+              entry: { name: "Sumeru", content: "A rainforest nation." },
+              apply: true,
+            },
+          },
+          { directUserText: "Create a lorebook entry for Sumeru." },
+        ),
+        null,
+        "a paraphrased model quote must not override the server's direct-user authorization scope",
+      );
+      assert.match(
+        workspaceMutationAuthorizationIssue(
+          {
+            ...explicitCommand,
+            authorization: "Please add those entries.",
+            arguments: {
+              action: "lorebook.addEntry",
+              lorebookId: "book-id",
+              entry: { name: "Sumeru", content: "A rainforest nation." },
+              apply: true,
+            },
+          },
+          { directUserText: "Explain how lorebook entries work." },
+        ) ?? "",
+        /informational and how-to/iu,
+        "a malformed quote must not turn an informational direct request into mutation permission",
       );
       assert.match(
         workspaceMutationAuthorizationIssue(
@@ -11274,6 +11412,47 @@ Use HTML sparingly and diegetically. Do not replace normal prose/dialogue unless
           },
         ),
         null,
+      );
+
+      const splitAuthorization = "I authorize you to split and modify the lorebook entries.";
+      for (const action of ["lorebook.addEntry", "lorebook.updateEntry"]) {
+        assert.equal(
+          workspaceMutationAuthorizationIssue(
+            {
+              id: `split-${action}`,
+              name: "app_data",
+              authorization: splitAuthorization,
+              arguments: { action, lorebookId: "book-id", entryId: "entry-id", apply: true },
+            },
+            { directUserText: splitAuthorization },
+          ),
+          null,
+          `lorebook splitting must authorize ${action}`,
+        );
+      }
+      assert.match(
+        workspaceMutationAuthorizationIssue(
+          {
+            id: "split-delete-entry",
+            name: "app_data",
+            authorization: splitAuthorization,
+            arguments: { action: "lorebook.deleteEntry", entryId: "entry-id", apply: true },
+          },
+          { directUserText: splitAuthorization },
+        ) ?? "",
+        /delete operation/iu,
+      );
+      assert.match(
+        workspaceMutationAuthorizationIssue(
+          {
+            id: "split-create-character",
+            name: "app_data",
+            authorization: splitAuthorization,
+            arguments: { action: "character.create", data: { name: "Unrelated" }, apply: true },
+          },
+          { directUserText: splitAuthorization },
+        ) ?? "",
+        /create operation/iu,
       );
       for (const proposal of [
         "Do you want me to fix Dottore's appearance?",

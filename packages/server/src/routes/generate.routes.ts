@@ -28,6 +28,7 @@ import {
   isAgentAvailableInChatMode,
   isAgentConfigDeleted,
   isExternallyImportedAgent,
+  normalizeAgentPhaseValue,
   normalizeAgentPromptTemplateSelectionMap,
   normalizeManualTrackerAgentTypes,
   normalizeThinkingTagPairs,
@@ -64,7 +65,7 @@ import type {
   ResolvedSpatialTravel,
   ThinkingTagPair,
 } from "@marinara-engine/shared";
-import { createChatsStorage } from "../services/storage/chats.storage.js";
+import { createChatsStorage, withChatMetadataPatchQueue } from "../services/storage/chats.storage.js";
 import {
   commitSpatialOwnerTurn,
   findAppliedSpatialOwnerTurn,
@@ -264,6 +265,7 @@ import {
   normalizePromptWrapFormat,
   parseExtra,
   parseJsonField,
+  parseStoredGenerationParameters,
   parseGameStateRow,
   parseSnapshotPlayerStats,
   isRoleplaySummaryMode,
@@ -271,6 +273,7 @@ import {
   prefixGroupIndividualHistorySpeakers,
   readPersonaSnapshotName,
   resolveActiveCharacterIds,
+  resolveCharacterActivityUpdate,
   resolveActivePersonaCandidate,
   resolveBaseUrl,
   resolveGroupGenerationMode,
@@ -284,6 +287,7 @@ import {
   resolveVisibleGameStateAnchor,
   resolveKnowledgeSourceLorebookIds,
   shouldPreferLatestVisibleGameState,
+  shouldRunCharacterActivityAgents,
   shouldAbortOnPassiveGenerationDisconnect,
   shouldEnableAgentsForGeneration,
   shouldInjectIdentityFallback,
@@ -348,6 +352,7 @@ import {
   customAgentUsesLorebookReadBehind,
   customLorebookReadBehindRunKey,
   getCustomLorebookReadBehindMessages,
+  getLorebookNamingScheme,
   getLorebookKeeperAutomaticTarget,
   getLorebookKeeperSettings,
   loadLorebookKeeperExistingEntries,
@@ -357,7 +362,7 @@ import {
 } from "./generate/lorebook-keeper-utils.js";
 import { registerDryRunRoute } from "./generate/dry-run-route.js";
 import { registerRawRoute } from "./generate/raw-route.js";
-import { registerRetryAgentsRoute } from "./generate/retry-agents-route.js";
+import { registerRetryAgentsRoute, type ActiveAgentRun } from "./generate/retry-agents-route.js";
 import { fingerprintChatSummary } from "../services/prompt/chat-summary-fingerprint.js";
 import { isSseReplyWritable, sendSseEvent, startSseKeepalive, startSseReply } from "./generate/sse.js";
 import {
@@ -517,7 +522,7 @@ import {
   promptPreviewForAgents,
   resolveCustomWritableLorebookIds,
 } from "../services/generation/agent-prompt-runtime.js";
-import { resolveAgentPipelineAgents } from "../services/generation/agent-resolution.js";
+import { resolveAgentPipelineAgents, resolveEffectiveAgentSettings } from "../services/generation/agent-resolution.js";
 import { createReplyFallbackNotifier } from "./generate/fallback-notification.js";
 import {
   resolveGenerationTools,
@@ -776,13 +781,7 @@ export async function generateRoutes(app: FastifyInstance) {
   const personaGallery = createPersonaGalleryStorage(app.db);
   const appSettings = createAppSettingsStorage(app.db);
 
-  /**
-   * In-memory cache for OpenAI Responses API encrypted reasoning items.
-   * Keyed by chatId → opaque reasoning items from the last response.
-   * These are replayed on the next turn so the model can continue its reasoning chain.
-   */
-  const encryptedReasoningCache = new Map<string, unknown[]>();
-  type ActiveGeneration = { abortController: AbortController; backendUrl: string | null };
+  type ActiveGeneration = ActiveAgentRun;
   const activeGenerations = new Map<string, ActiveGeneration>();
   const activeAgentRuns = new Map<string, Set<ActiveGeneration>>();
   const activeCustomLorebookReadBehindRuns = new Set<string>();
@@ -915,14 +914,21 @@ export async function generateRoutes(app: FastifyInstance) {
     const abortController = new AbortController();
     const generationId = randomUUID();
     const customLorebookReadBehindRunKeys = new Set<string>();
-    const activeGenerationRecord: ActiveGeneration = { abortController, backendUrl: null };
+    const activeGenerationRecord: ActiveGeneration = {
+      abortController,
+      backendUrl: null,
+      messageId: null,
+      swipeIndex: null,
+    };
     activeGenerations.set(input.chatId, activeGenerationRecord);
     const releaseActiveGeneration = () => {
       if (activeGenerations.get(input.chatId)?.abortController === abortController) {
         activeGenerations.delete(input.chatId);
       }
     };
-    const moveToActiveAgentRuns = () => {
+    const moveToActiveAgentRuns = (messageId: string, swipeIndex: number) => {
+      activeGenerationRecord.messageId = messageId;
+      activeGenerationRecord.swipeIndex = swipeIndex;
       releaseActiveGeneration();
       const runs = activeAgentRuns.get(input.chatId) ?? new Set<ActiveGeneration>();
       runs.add(activeGenerationRecord);
@@ -978,6 +984,21 @@ export async function generateRoutes(app: FastifyInstance) {
       // This ensures swipes/regens always use the state from the user's accepted turn.
       let spatialGameStateSnapshotId: string | null = null;
       const preMessages = await chats.listMessages(input.chatId).catch(releaseActiveGenerationAndRethrow);
+      if (requestChatMode === "roleplay") {
+        const messagesById = new Map(preMessages.map((message) => [message.id, message]));
+        for (const run of activeAgentRuns.get(input.chatId) ?? []) {
+          if (!run.messageId || run.swipeIndex === null) continue;
+          const anchor = messagesById.get(run.messageId);
+          if (!anchor || (anchor.activeSwipeIndex ?? 0) !== run.swipeIndex) {
+            logger.info(
+              "[agents] Cancelling work for abandoned swipe %s:%d before committing the next turn",
+              run.messageId,
+              run.swipeIndex,
+            );
+            run.abortController.abort();
+          }
+        }
+      }
       for (let i = preMessages.length - 1; i >= 0; i--) {
         if (preMessages[i]!.role === "assistant") {
           const lastAsstMsg = preMessages[i]!;
@@ -1169,6 +1190,7 @@ export async function generateRoutes(app: FastifyInstance) {
         : null;
     const promptNow = toZonedWallClockDate(new Date(), promptTimeZone);
     const excludePastReasoning = chatMeta.excludePastReasoning !== false;
+    let encryptedReasoningItems: unknown[] | undefined;
     const imageCaptioningRuntime: ImageCaptioningRuntime = await resolveImageCaptioningRuntime({
       chatMeta,
       fallbackConnectionId: connId,
@@ -1370,6 +1392,26 @@ export async function generateRoutes(app: FastifyInstance) {
         chatMessages = chatMessages.filter((m: any) => m.id !== input.regenerateMessageId);
         lorebookKeeperMessages = lorebookKeeperMessages.filter((m: any) => m.id !== input.regenerateMessageId);
       }
+
+      // OpenAI Responses API uses encrypted reasoning items for multi-turn continuity.
+      // Recover them before choosing the tool or streaming provider path. Hidden command
+      // anchors remain eligible, while a regenerated response cannot seed its replacement.
+      if (!excludePastReasoning) {
+        const reasoningMessages = input.regenerateMessageId
+          ? scopedMessages.filter((message: any) => message.id !== input.regenerateMessageId)
+          : scopedMessages;
+        for (let i = reasoningMessages.length - 1; i >= 0; i--) {
+          const message = reasoningMessages[i]!;
+          if (message.role === "assistant") {
+            const extra = parseExtra(message.extra);
+            if (Array.isArray(extra.encryptedReasoning) && extra.encryptedReasoning.length > 0) {
+              encryptedReasoningItems = extra.encryptedReasoning;
+            }
+            break;
+          }
+        }
+      }
+
       const regenerateContextCutoff =
         input.regenerateMessageId && typeof regenMsg?.createdAt === "string" ? regenMsg.createdAt : null;
       const promptLastGenerationType = resolvePromptLastGenerationType(input);
@@ -1415,6 +1457,92 @@ export async function generateRoutes(app: FastifyInstance) {
       if (contextMessageLimit && contextMessageLimit > 0 && chatMessages.length > contextMessageLimit) {
         chatMessages = chatMessages.slice(-contextMessageLimit);
       }
+
+      // Agent activation is request-scoped. Resolve the configured set once so
+      // character routers can run before prompt assembly and every later pass
+      // uses the same visible Agent list.
+      logger.info("[generate] chatId=%s, chatMode=%s", input.chatId, chatMode);
+      const activeMusicPlayerSource =
+        input.musicPlayerEnabled === false
+          ? null
+          : input.musicPlayerSource === "youtube" || input.musicPlayerSource === "custom"
+            ? input.musicPlayerSource
+            : "spotify";
+      const chatEnableAgents = shouldEnableAgentsForGeneration({
+        chatEnableAgents: chatMeta.enableAgents === true,
+        impersonate: input.impersonate,
+        impersonateBlockAgents: input.impersonateBlockAgents,
+      });
+      const persistedChatActiveAgentIds: string[] = Array.isArray(chatMeta.activeAgentIds)
+        ? (chatMeta.activeAgentIds as string[])
+        : [];
+      const gameMusicDjEnabled =
+        chatMode === "game" &&
+        (chatMeta.gameUseMusicDj === true ||
+          chatMeta.gameUseSpotifyMusic === true ||
+          persistedChatActiveAgentIds.includes("youtube"));
+      const gameSpotifyMusicEnabled = gameMusicDjEnabled && activeMusicPlayerSource === "spotify";
+      const normalizedPersistedChatActiveAgentIds = persistedChatActiveAgentIds.map((agentId) =>
+        agentId === "youtube" ? "spotify" : agentId,
+      );
+      if (gameMusicDjEnabled && !normalizedPersistedChatActiveAgentIds.includes("spotify")) {
+        normalizedPersistedChatActiveAgentIds.push("spotify");
+      }
+      const rawChatActiveAgentIds: string[] = filterGameInternalAgentIds(
+        chatMode,
+        normalizedPersistedChatActiveAgentIds,
+      )
+        .filter((agentId) => isAgentAvailableInChatMode(chatMode, agentId))
+        .filter((agentId) => !(gameSpotifyMusicEnabled && agentId === "spotify"));
+      const customAgentImportsEnabled = (await getCustomAgentImportPolicy(app.db)).enabled;
+      const allConfiguredPromptAgents =
+        chatEnableAgents && rawChatActiveAgentIds.length > 0 ? await agentsStore.list() : [];
+      const skippedImportedPromptAgents = customAgentImportsEnabled
+        ? []
+        : allConfiguredPromptAgents.filter((agent) => isExternallyImportedAgent(agent.type, agent.settings));
+      if (skippedImportedPromptAgents.length > 0) {
+        logger.debug(
+          "[agents] Skipping %d externally imported Agent configurations because custom imports are disabled",
+          skippedImportedPromptAgents.length,
+        );
+      }
+      const configuredPromptAgents = allConfiguredPromptAgents.filter(
+        (agent) => !isExternallyImportedAgent(agent.type, agent.settings) || customAgentImportsEnabled,
+      );
+      const deletedBuiltInAgentTypes = new Set(
+        configuredPromptAgents
+          .filter((agent) => BUILT_IN_AGENTS.some((builtIn) => builtIn.id === agent.type))
+          .filter((agent) => isAgentConfigDeleted(agent.settings))
+          .map((agent) => agent.type as string),
+      );
+      const chatActiveAgentIds = rawChatActiveAgentIds.filter((agentId) => !deletedBuiltInAgentTypes.has(agentId));
+      const agentPromptTemplateSelections = normalizeAgentPromptTemplateSelectionMap(chatMeta.agentPromptTemplateIds);
+      const hasPerChatAgentList = chatActiveAgentIds.length > 0;
+      const perChatAgentSet = new Set(chatActiveAgentIds);
+      const effectiveAgentSettingsById = new Map<string, Record<string, unknown>>();
+      const characterActivityAgentConfigs: typeof configuredPromptAgents = [];
+      const pipelineConfiguredPromptAgents: typeof configuredPromptAgents = [];
+      for (const agent of configuredPromptAgents) {
+        const settings = resolveEffectiveAgentSettings({
+          agentType: agent.type,
+          settings: agent.settings,
+          activeMusicPlayerSource,
+          chatMetadata: chatMeta,
+        });
+        effectiveAgentSettingsById.set(agent.id, settings);
+        const isCharacterActivityAgent =
+          !BUILT_IN_AGENTS.some((builtIn) => builtIn.id === agent.type) &&
+          normalizeAgentPhaseValue(agent.phase) === "pre_generation" &&
+          settings.resultType === "character_activity_update" &&
+          customAgentHasCapability(settings, "manage_chat_characters");
+        (isCharacterActivityAgent ? characterActivityAgentConfigs : pipelineConfiguredPromptAgents).push(agent);
+      }
+      const activeAgentOrder = new Map(chatActiveAgentIds.map((agentId, index) => [agentId, index]));
+      characterActivityAgentConfigs.sort(
+        (left, right) =>
+          (activeAgentOrder.get(left.type) ?? Number.MAX_SAFE_INTEGER) -
+          (activeAgentOrder.get(right.type) ?? Number.MAX_SAFE_INTEGER),
+      );
 
       const isGoogleProvider = conn.provider === "google" || conn.provider === "google_vertex";
       const persistPromptAttachmentCaptions = async (
@@ -1519,15 +1647,12 @@ export async function generateRoutes(app: FastifyInstance) {
       }
 
       const allCharacterIds: string[] = JSON.parse(chat.characterIds as string);
-      const characterIds = resolveActiveCharacterIds(allCharacterIds, chatMeta, {
+      let characterIds = resolveActiveCharacterIds(allCharacterIds, chatMeta, {
         mode: chatMode,
         allowEmpty: true,
       });
       const isHomeProfessorMariAssistantChat =
         chatMeta.internalAssistant === PROFESSOR_MARI_INTERNAL_CHAT_MARKER && characterIds.includes(PROFESSOR_MARI_ID);
-      if (allCharacterIds.length > 0 && characterIds.length === 0 && chatMode !== "game") {
-        throw new Error("All characters in this chat are disabled. Enable at least one character before generating.");
-      }
 
       // Resolve Persona — explicit selection always wins, while only
       // Conversation may fall back to the globally active Persona.
@@ -1619,6 +1744,242 @@ export async function generateRoutes(app: FastifyInstance) {
         presetDefaultChoices: resolvedPresetDefaultChoices,
         chatPresetChoices: (chatMeta.presetChoices ?? {}) as Record<string, string | string[]>,
       });
+
+      const eligibleCharacterActivityConfigs: typeof characterActivityAgentConfigs = [];
+      if (
+        shouldRunCharacterActivityAgents({
+          mode: chatMode,
+          impersonate: input.impersonate,
+          regenerateMessageId: input.regenerateMessageId,
+          continueMessageId: input.continueMessageId,
+        })
+      ) {
+        for (const config of characterActivityAgentConfigs) {
+          if (!perChatAgentSet.has(config.type)) continue;
+          const settings = effectiveAgentSettingsById.get(config.id)!;
+          const activation = matchCustomAgentActivation(settings, chatMessages);
+          if (activation.configured && !activation.matched) continue;
+
+          const runInterval = Number(settings.runInterval ?? 0);
+          if (
+            Number.isFinite(runInterval) &&
+            runInterval > 1 &&
+            (await shouldSkipAgentByMessageInterval({
+              agentsStore,
+              chatId: input.chatId,
+              agentType: config.type,
+              settings,
+              fallbackInterval: runInterval,
+              messages: allChatMessages,
+              countUpcomingAssistantMessage: false,
+            }))
+          ) {
+            continue;
+          }
+          eligibleCharacterActivityConfigs.push(config);
+        }
+      }
+
+      if (eligibleCharacterActivityConfigs.length > 0) {
+        sendProgress("agents");
+        const storedParameters = parseStoredGenerationParameters(conn.defaultParameters);
+        const routingModelPolicy = resolveModelAccessPolicy({
+          provider: conn.provider,
+          model: conn.model,
+          maxContext: conn.maxContext,
+        });
+        const routingKnownModel = findKnownModel(conn.provider as APIProvider, conn.model.trim());
+        const routingChatProvider = withConnectionFallbackProvider({
+          primary: createLLMProvider(
+            conn.provider,
+            baseUrl,
+            conn.apiKey,
+            conn.maxContext,
+            conn.openrouterProvider,
+            conn.maxTokensOverride,
+            conn.claudeFastMode === "true",
+            conn.treatAsLocalEndpoint === "true",
+            conn.defaultParameters,
+          ),
+          primaryConnectionId: connId ?? conn.id,
+          fallbackConnection: mainFallbackConnection,
+          fallbackBaseUrl: mainFallbackBaseUrl,
+          category: "main",
+          onFallback,
+        });
+        const routingAgentTypes = new Set(eligibleCharacterActivityConfigs.map((config) => config.type));
+        const { resolvedAgents: characterActivityAgents, agentConnectionWarnings } = await resolveAgentPipelineAgents({
+          connections,
+          configuredAgents: eligibleCharacterActivityConfigs,
+          chatId: input.chatId,
+          chatEnableAgents,
+          hasPerChatAgentList: true,
+          perChatAgentSet: routingAgentTypes,
+          agentPromptTemplateSelections,
+          chatProvider: routingChatProvider,
+          chatConnectionId: connId ?? conn.id,
+          chatModel: conn.model,
+          chatCustomParameters: storedParameters?.customParameters ?? {},
+          chatTemperature: storedParameters?.temperature,
+          chatEnabledParameters: storedParameters?.enabledParameters,
+          chatSuppressModelParameters: routingModelPolicy.suppressModelParameters,
+          chatMaxOutputTokens:
+            routingKnownModel?.maxOutput && routingKnownModel.maxOutput > 0
+              ? Math.floor(routingKnownModel.maxOutput)
+              : null,
+          chatMaxParallelJobs: Number(conn.maxParallelJobs) || 1,
+          chatEnableCaching: conn.enableCaching === "true",
+          chatAnthropicExtendedCacheTtl: conn.anthropicExtendedCacheTtl === "true",
+          chatCachingAtDepth: conn.cachingAtDepth ?? 5,
+          activeMusicPlayerSource,
+          chatMetadata: chatMeta,
+          onFallback,
+          resolveBaseUrl,
+        });
+
+        for (const warning of agentConnectionWarnings) {
+          sendSseEvent(reply, { type: "agent_warning", data: warning });
+        }
+
+        if (characterActivityAgents.length > 0) {
+          const routingCharacterInfo = await loadCharacterPromptInfo({
+            chars,
+            characterIds: allCharacterIds,
+            chatMode,
+          });
+          const characterInfoById = new Map(routingCharacterInfo.map((character) => [character.id, character]));
+          const activeCharacterSet = new Set(characterIds);
+          const routingContextSize = Math.max(
+            ...characterActivityAgents.map((agent) => normalizeAgentContextSize(agent.settings.contextSize)),
+          );
+          const routingContext: AgentContext = {
+            chatId: input.chatId,
+            chatMode,
+            wrapFormat: normalizePromptWrapFormat(resolvedPreset?.wrapFormat),
+            recentMessages: chatMessages.slice(-routingContextSize).map((message: any) => ({
+              id: typeof message.id === "string" ? message.id : undefined,
+              role: message.role as string,
+              content: conversationPromptHistoryContent(message, chatMode),
+              characterId:
+                typeof message.characterId === "string" && message.characterId ? message.characterId : undefined,
+            })),
+            mainResponse: null,
+            gameState: null,
+            characters: routingCharacterInfo,
+            chatCharacters: allCharacterIds.map((id) => ({
+              id,
+              name: characterInfoById.get(id)?.name ?? id,
+              active: activeCharacterSet.has(id),
+            })),
+            persona:
+              personaName !== "User"
+                ? {
+                    name: personaName,
+                    description: personaDescription,
+                    personality: personaFields.personality,
+                    backstory: personaFields.backstory,
+                    appearance: personaFields.appearance,
+                    scenario: personaFields.scenario,
+                  }
+                : null,
+            memory: {},
+            writableLorebookIds: null,
+            chatSummary: null,
+            authorNotes: typeof chatMeta.authorNotes === "string" ? chatMeta.authorNotes : null,
+            streaming: input.streaming,
+            ...(requestDebug
+              ? {
+                  agentDebug: (event: AgentCallDebugEvent) => {
+                    sendSseEvent(reply, { type: "agent_debug", data: event });
+                  },
+                }
+              : {}),
+            signal: abortController.signal,
+          };
+          const latestUserMessage = [...allChatMessages].reverse().find((message: any) => message.role === "user");
+          const routingEvents = createAgentEventDispatcher({
+            resolvedAgents: characterActivityAgents,
+            sendEvent: (payload) => sendSseEvent(reply, payload),
+            getOwnership: () => ({
+              chatId: input.chatId,
+              messageId: typeof latestUserMessage?.id === "string" ? latestUserMessage.id : null,
+              swipeIndex: null,
+              generationId,
+            }),
+          });
+          sendSseEvent(reply, { type: "agent_start", data: { phase: "pre_generation" } });
+          const routingPipeline = createAgentPipeline(
+            characterActivityAgents,
+            routingContext,
+            routingEvents.sendAgentEvent,
+          );
+          await routingPipeline.preGenerate();
+
+          let selectedActivity: ReturnType<typeof resolveCharacterActivityUpdate> = null;
+          let selectedByAgent: ResolvedAgent | null = null;
+          for (const agent of characterActivityAgents) {
+            const result = routingPipeline.results.find((candidate) => candidate.agentId === agent.id);
+            if (!result?.success || result.type !== "character_activity_update") continue;
+            if (!customAgentHasCapability(agent.settings, "manage_chat_characters")) continue;
+            const activity = resolveCharacterActivityUpdate(result.data, allCharacterIds);
+            if (!activity) {
+              logger.warn("[custom-agent] Ignoring invalid character activity output from %s", agent.type);
+              continue;
+            }
+            selectedActivity = activity;
+            selectedByAgent = agent;
+            break;
+          }
+
+          if (typeof latestUserMessage?.id === "string") {
+            for (const result of routingPipeline.results) {
+              try {
+                await agentsStore.saveRun({
+                  agentConfigId: result.agentId,
+                  chatId: input.chatId,
+                  messageId: latestUserMessage.id,
+                  result,
+                });
+              } catch (error) {
+                // Cadence bookkeeping must not block the main response.
+                logger.debug(
+                  error,
+                  "[custom-agent] Could not save character activity cadence bookkeeping for %s",
+                  result.agentType,
+                );
+              }
+            }
+          }
+
+          if (selectedActivity) {
+            characterIds = selectedActivity.activeCharacterIds;
+            const updatedChat = await chats.patchMetadata(
+              input.chatId,
+              (current) => ({
+                ...current,
+                inactiveCharacterIds: selectedActivity!.inactiveCharacterIds,
+              }),
+              { touchUpdatedAt: false },
+            );
+            if (updatedChat) chatMeta = parseExtra(updatedChat.metadata) as Record<string, unknown>;
+            sendSseEvent(reply, {
+              type: "metadata_patch",
+              data: { inactiveCharacterIds: selectedActivity.inactiveCharacterIds },
+            });
+            logger.info(
+              "[custom-agent] %s selected %d of %d active chat character(s)",
+              selectedByAgent?.type ?? "character activity agent",
+              selectedActivity.activeCharacterIds.length,
+              allCharacterIds.length,
+            );
+          }
+        }
+      }
+
+      if (allCharacterIds.length > 0 && characterIds.length === 0 && chatMode !== "game") {
+        throw new Error("All characters in this chat are disabled. Enable at least one character before generating.");
+      }
+
       let groupHistoryCharacterNamesByIdPromise: Promise<Map<string, string>> | null = null;
       const getGroupHistoryCharacterNamesById = () => {
         groupHistoryCharacterNamesByIdPromise ??= resolveCharacterNameMap(allCharacterIds, (id) => chars.getById(id));
@@ -1758,66 +2119,6 @@ export async function generateRoutes(app: FastifyInstance) {
         const { suppressModelParameters, connectionMaxContext } = modelAccessPolicy;
         let effectiveMaxContext = modelAccessPolicy.effectiveMaxContext;
 
-        // Determine whether agents are enabled for this chat (needed by assembler + agent pipeline).
-        // Mode policy filters which agents may run for Conversation, Roleplay, and Game chats.
-        logger.info("[generate] chatId=%s, chatMode=%s", input.chatId, chatMode);
-        const activeMusicPlayerSource =
-          input.musicPlayerEnabled === false
-            ? null
-            : input.musicPlayerSource === "youtube" || input.musicPlayerSource === "custom"
-              ? input.musicPlayerSource
-              : "spotify";
-        const chatEnableAgents = shouldEnableAgentsForGeneration({
-          chatEnableAgents: chatMeta.enableAgents === true,
-          impersonate: input.impersonate,
-          impersonateBlockAgents: input.impersonateBlockAgents,
-        });
-        const persistedChatActiveAgentIds: string[] = Array.isArray(chatMeta.activeAgentIds)
-          ? (chatMeta.activeAgentIds as string[])
-          : [];
-        const gameMusicDjEnabled =
-          chatMode === "game" &&
-          (chatMeta.gameUseMusicDj === true ||
-            chatMeta.gameUseSpotifyMusic === true ||
-            persistedChatActiveAgentIds.includes("youtube"));
-        const gameSpotifyMusicEnabled = gameMusicDjEnabled && activeMusicPlayerSource === "spotify";
-        const normalizedPersistedChatActiveAgentIds = persistedChatActiveAgentIds.map((agentId) =>
-          agentId === "youtube" ? "spotify" : agentId,
-        );
-        if (gameMusicDjEnabled && !normalizedPersistedChatActiveAgentIds.includes("spotify")) {
-          normalizedPersistedChatActiveAgentIds.push("spotify");
-        }
-        const rawChatActiveAgentIds: string[] = filterGameInternalAgentIds(
-          chatMode,
-          normalizedPersistedChatActiveAgentIds,
-        )
-          .filter((agentId) => isAgentAvailableInChatMode(chatMode, agentId))
-          .filter((agentId) => !(gameSpotifyMusicEnabled && agentId === "spotify"));
-        const customAgentImportsEnabled = (await getCustomAgentImportPolicy(app.db)).enabled;
-        const allConfiguredPromptAgents =
-          chatEnableAgents && rawChatActiveAgentIds.length > 0 ? await agentsStore.list() : [];
-        const skippedImportedPromptAgents = customAgentImportsEnabled
-          ? []
-          : allConfiguredPromptAgents.filter((agent) => isExternallyImportedAgent(agent.type, agent.settings));
-        if (skippedImportedPromptAgents.length > 0) {
-          logger.debug(
-            "[agents] Skipping %d externally imported Agent configurations because custom imports are disabled",
-            skippedImportedPromptAgents.length,
-          );
-        }
-        const configuredPromptAgents = allConfiguredPromptAgents.filter(
-          (agent) => !isExternallyImportedAgent(agent.type, agent.settings) || customAgentImportsEnabled,
-        );
-        const deletedBuiltInAgentTypes = new Set(
-          configuredPromptAgents
-            .filter((agent) => BUILT_IN_AGENTS.some((builtIn) => builtIn.id === agent.type))
-            .filter((agent) => isAgentConfigDeleted(agent.settings))
-            .map((agent) => agent.type as string),
-        );
-        const chatActiveAgentIds = rawChatActiveAgentIds.filter((agentId) => !deletedBuiltInAgentTypes.has(agentId));
-        const agentPromptTemplateSelections = normalizeAgentPromptTemplateSelectionMap(chatMeta.agentPromptTemplateIds);
-        const hasPerChatAgentList = chatActiveAgentIds.length > 0;
-        const perChatAgentSet = new Set(chatActiveAgentIds);
         const activeChatSummary = await resolveRoleplayChatSummaryForPrompt({
           chatMode,
           chatMetadata: chatMeta,
@@ -1833,7 +2134,7 @@ export async function generateRoutes(app: FastifyInstance) {
           enableAgents: chatEnableAgents,
           activeAgentIds: chatActiveAgentIds,
           chatMode,
-          configuredAgents: configuredPromptAgents.map((agent) => ({
+          configuredAgents: pipelineConfiguredPromptAgents.map((agent) => ({
             type: agent.type,
             phase: agent.phase,
             settings: agent.settings,
@@ -2986,7 +3287,7 @@ export async function generateRoutes(app: FastifyInstance) {
             : null;
         const { enabledConfigs, resolvedAgents, agentConnectionWarnings } = await resolveAgentPipelineAgents({
           connections,
-          configuredAgents: configuredPromptAgents,
+          configuredAgents: pipelineConfiguredPromptAgents,
           chatId: input.chatId,
           chatEnableAgents,
           hasPerChatAgentList,
@@ -3855,7 +4156,9 @@ export async function generateRoutes(app: FastifyInstance) {
         }
 
         const illustratorAgentForInterval = resolvedAgents.find((a) => a.type === "illustrator");
-        const storyboardAgentConfig = configuredPromptAgents.find((agent) => agent.type === STORYBOARD_AGENT_ID);
+        const storyboardAgentConfig = pipelineConfiguredPromptAgents.find(
+          (agent) => agent.type === STORYBOARD_AGENT_ID,
+        );
         const storyboardAgentSettings = normalizeStoryboardAgentSettings(
           mergeBuiltInAgentSettings(STORYBOARD_AGENT_ID, storyboardAgentConfig?.settings),
         );
@@ -3904,15 +4207,17 @@ export async function generateRoutes(app: FastifyInstance) {
 
         // Populate writable lorebook IDs for the lorebook-keeper agent
         if (resolvedAgents.some((a) => a.type === "lorebook-keeper")) {
-          const { writableLorebookIds, targetLorebookId, targetLorebookName } = await resolveLorebookKeeperTarget({
-            lorebooksStore,
-            chatId: input.chatId,
-            characterIds,
-            personaId,
-            activeLorebookIds: chatActiveLorebookIds,
-            preferredTargetLorebookId: lorebookKeeperSettings.targetLorebookId,
-          });
+          const { writableLorebookIds, writableLorebooks, targetLorebookId, targetLorebookName } =
+            await resolveLorebookKeeperTarget({
+              lorebooksStore,
+              chatId: input.chatId,
+              characterIds,
+              personaId,
+              activeLorebookIds: chatActiveLorebookIds,
+              preferredTargetLorebookId: lorebookKeeperSettings.targetLorebookId,
+            });
           agentContext.writableLorebookIds = writableLorebookIds;
+          agentContext.memory._writableLorebooks = writableLorebooks;
           if (targetLorebookId) {
             agentContext.memory._lorebookKeeperTargetLorebookId = targetLorebookId;
           }
@@ -4388,6 +4693,11 @@ export async function generateRoutes(app: FastifyInstance) {
                 updates,
                 preferredTargetLorebookId,
                 writableLorebookIds,
+                writableLorebooks: Array.isArray(agentContext.memory._writableLorebooks)
+                  ? (agentContext.memory._writableLorebooks as Array<{ id: string; name: string }>)
+                  : undefined,
+                lorebookNamingScheme: getLorebookNamingScheme(resultAgent?.settings),
+                worldName: agentContext.characters[0]?.world ?? chat.name,
                 existingEntries,
               }),
             },
@@ -5205,6 +5515,9 @@ export async function generateRoutes(app: FastifyInstance) {
         let fullResponse = "";
         let fullThinking = "";
         let providerThinking = "";
+        let generationStartedAt: number | null = null;
+        let reasoningDurationMs: number | null = null;
+        let receivedThinking = false;
         let allResponses: string[] = [];
         const allResponseSegments: NonNullable<AgentContext["mainResponseSegments"]> = [];
         let continuedMessageRewriteSource: string | null = null;
@@ -5222,6 +5535,7 @@ export async function generateRoutes(app: FastifyInstance) {
         const onThinking = (chunk: string) => {
           providerThinking += chunk;
           if (showThoughts) {
+            receivedThinking = true;
             fullThinking += chunk;
             sendSseEvent(reply, { type: "thinking", data: chunk });
           }
@@ -5249,13 +5563,25 @@ export async function generateRoutes(app: FastifyInstance) {
             }
           }
         };
+        const recordReasoningDuration = (text: string) => {
+          if (text.trim() && receivedThinking && generationStartedAt !== null && reasoningDurationMs === null) {
+            reasoningDurationMs = Math.max(1, Date.now() - generationStartedAt);
+          }
+        };
         const sendTokenTextChunked = async (text: string) => {
           const visibleText = spatialDirectiveStreamFilter?.push(text) ?? text;
-          if (visibleText) await emitTokenTextChunked(visibleText);
+          if (visibleText) {
+            recordReasoningDuration(visibleText);
+            await emitTokenTextChunked(visibleText);
+          }
         };
         const writeContentChunked = async (text: string) => {
           fullResponse += text;
-          if (!holdForTextRewrite) await sendTokenTextChunked(text);
+          if (holdForTextRewrite) {
+            recordReasoningDuration(text);
+          } else {
+            await sendTokenTextChunked(text);
+          }
         };
 
         const resolveMessageSpeakerName = (message: any): string => {
@@ -5933,6 +6259,9 @@ export async function generateRoutes(app: FastifyInstance) {
           fullResponse = "";
           fullThinking = "";
           providerThinking = "";
+          generationStartedAt = null;
+          reasoningDurationMs = null;
+          receivedThinking = false;
           if (
             tailMessages.assistantPrefillInjected &&
             !tailMessages.googleUserRegenerationInjected &&
@@ -5948,6 +6277,7 @@ export async function generateRoutes(app: FastifyInstance) {
 
           // Track timing and usage
           const genStartTime = Date.now();
+          generationStartedAt = genStartTime;
           let usage: LLMUsage | undefined;
           let finishReason: string | undefined;
 
@@ -6021,31 +6351,6 @@ export async function generateRoutes(app: FastifyInstance) {
           if (enableChatTools && provider.chatComplete) {
             const maxToolRounds = getMaxToolRounds();
             let loopMessages: ChatMessage[] = initialProviderMessages;
-            // ── Seed encrypted reasoning cache from DB ──
-            // OpenAI Responses API uses encrypted reasoning items for multi-turn continuity.
-            // These must be replayed on each request. If the in-memory cache was lost (e.g. server
-            // restart), recover from the last assistant message's persisted extra.
-            // On regens/swipes: clear the cache so we re-derive from the filtered chatMessages
-            // (which excludes the message being regenerated). Otherwise we'd replay the reasoning
-            // from the discarded response instead of the turn before it.
-            if (input.regenerateMessageId) {
-              encryptedReasoningCache.delete(input.chatId);
-            }
-            if (excludePastReasoning) {
-              encryptedReasoningCache.delete(input.chatId);
-            } else if (!encryptedReasoningCache.has(input.chatId)) {
-              for (let i = chatMessages.length - 1; i >= 0; i--) {
-                const msg = chatMessages[i]!;
-                if (msg.role === "assistant") {
-                  const ex = parseExtra(msg.extra);
-                  if (Array.isArray(ex.encryptedReasoning) && ex.encryptedReasoning.length > 0) {
-                    encryptedReasoningCache.set(input.chatId, ex.encryptedReasoning);
-                  }
-                  break;
-                }
-              }
-            }
-
             // Stream tokens in real-time via onToken callback.
             // Some providers (e.g. Gemini with thinking) return the entire response
             // in one chunk. Break large chunks into small pieces so the client sees
@@ -6057,6 +6362,7 @@ export async function generateRoutes(app: FastifyInstance) {
               }
               fullResponse += chunk;
               if (holdForTextRewrite) {
+                recordReasoningDuration(chunk);
                 return;
               }
               await sendTokenTextChunked(chunk);
@@ -6106,12 +6412,12 @@ export async function generateRoutes(app: FastifyInstance) {
                     onToken: input.streaming ? onToken : undefined,
                     openrouterProvider: conn.openrouterProvider ?? undefined,
                     signal: abortController.signal,
-                    encryptedReasoningItems: excludePastReasoning
-                      ? undefined
-                      : encryptedReasoningCache.get(input.chatId),
+                    encryptedReasoningItems: excludePastReasoning ? undefined : encryptedReasoningItems,
                     onEncryptedReasoning: excludePastReasoning
                       ? undefined
-                      : (items) => encryptedReasoningCache.set(input.chatId, items),
+                      : (items) => {
+                          encryptedReasoningItems = items;
+                        },
                     onChatCompletionsReasoning: rememberChatCompletionsReasoning,
                   }),
                 );
@@ -6326,12 +6632,12 @@ export async function generateRoutes(app: FastifyInstance) {
                     onToken: input.streaming ? onToken : undefined,
                     openrouterProvider: conn.openrouterProvider ?? undefined,
                     signal: abortController.signal,
-                    encryptedReasoningItems: excludePastReasoning
-                      ? undefined
-                      : encryptedReasoningCache.get(input.chatId),
+                    encryptedReasoningItems: excludePastReasoning ? undefined : encryptedReasoningItems,
                     onEncryptedReasoning: excludePastReasoning
                       ? undefined
-                      : (items) => encryptedReasoningCache.set(input.chatId, items),
+                      : (items) => {
+                          encryptedReasoningItems = items;
+                        },
                     onChatCompletionsReasoning: rememberChatCompletionsReasoning,
                   }),
                 );
@@ -6389,10 +6695,12 @@ export async function generateRoutes(app: FastifyInstance) {
                 geminiResponseParts = parts;
               },
               signal: abortController.signal,
-              encryptedReasoningItems: excludePastReasoning ? undefined : encryptedReasoningCache.get(input.chatId),
+              encryptedReasoningItems: excludePastReasoning ? undefined : encryptedReasoningItems,
               onEncryptedReasoning: excludePastReasoning
                 ? undefined
-                : (items) => encryptedReasoningCache.set(input.chatId, items),
+                : (items) => {
+                    encryptedReasoningItems = items;
+                  },
               onChatCompletionsReasoning: rememberChatCompletionsReasoning,
             });
             try {
@@ -6407,6 +6715,7 @@ export async function generateRoutes(app: FastifyInstance) {
                 // so the client sees progressive streaming.
                 const val = result.value;
                 if (holdForTextRewrite) {
+                  recordReasoningDuration(val);
                   result = await withLlmRequestTimeout(chatGenerationTimeoutMs, () => gen.next());
                   continue;
                 }
@@ -6439,7 +6748,10 @@ export async function generateRoutes(app: FastifyInstance) {
 
           if (!holdForTextRewrite) {
             const pendingSpatialText = spatialDirectiveStreamFilter?.flush() ?? "";
-            if (pendingSpatialText) await emitTokenTextChunked(pendingSpatialText);
+            if (pendingSpatialText) {
+              recordReasoningDuration(pendingSpatialText);
+              await emitTokenTextChunked(pendingSpatialText);
+            }
           }
 
           const durationMs = Date.now() - genStartTime;
@@ -6880,6 +7192,7 @@ export async function generateRoutes(app: FastifyInstance) {
                     commandOnly: true,
                     conversationCommandContent: conversationCommandContent ?? null,
                     isGenerated: true,
+                    encryptedReasoning: encryptedReasoningItems?.length ? encryptedReasoningItems : null,
                   })
                 : savedMsg;
               if (
@@ -7005,7 +7318,7 @@ export async function generateRoutes(app: FastifyInstance) {
                   if (!recoveredMessage) throw error;
                   recoveredAlreadyAppliedSpatialTurn = true;
                   recoveredAlreadyAppliedOwnerTurn = true;
-                  encryptedReasoningCache.delete(input.chatId);
+                  encryptedReasoningItems = undefined;
                   savedMsg = recoveredMessage;
                   savedSwipeIndex = recovered.swipeIndex;
                   fullResponse = recoveredMessage.content;
@@ -7115,6 +7428,7 @@ export async function generateRoutes(app: FastifyInstance) {
                 tokensCachedPrompt: usage?.cachedPromptTokens ?? null,
                 tokensCacheWritePrompt: usage?.cacheWritePromptTokens ?? null,
                 durationMs,
+                reasoningDurationMs,
                 finishReason: finishReason ?? null,
               },
             };
@@ -7127,8 +7441,7 @@ export async function generateRoutes(app: FastifyInstance) {
             if (chatCompletionsReasoning) extraUpdate.chatCompletionsReasoning = chatCompletionsReasoning;
             else extraUpdate.chatCompletionsReasoning = null;
             // Store OpenAI Responses API encrypted reasoning items for multi-turn continuity
-            const cachedReasoning = encryptedReasoningCache.get(input.chatId);
-            if (cachedReasoning?.length) extraUpdate.encryptedReasoning = cachedReasoning;
+            if (encryptedReasoningItems?.length) extraUpdate.encryptedReasoning = encryptedReasoningItems;
             else extraUpdate.encryptedReasoning = null;
             // Cache the exact prompt injections used for this swipe so future
             // regenerations and swipe switches replay the same guidance.
@@ -7551,7 +7864,12 @@ export async function generateRoutes(app: FastifyInstance) {
           await sendAssistantMessageReady(currentIterationSavedMsg);
           // Roleplay post-processing is anchored to the saved message/swipe
           // below, so it no longer needs to hold the chat-wide generation slot.
-          if (chatMode === "roleplay" && assistantMessageReadySent) moveToActiveAgentRuns();
+          if (chatMode === "roleplay" && assistantMessageReadySent) {
+            moveToActiveAgentRuns(
+              currentIterationSavedMsg!.id,
+              lastSavedSwipeIndex ?? currentIterationSavedMsg!.activeSwipeIndex ?? 0,
+            );
+          }
         }
 
         // ────────────────────────────────────────
@@ -7727,66 +8045,86 @@ export async function generateRoutes(app: FastifyInstance) {
           const autoRange = computeSummaryMessageRange(freshMessages, selectedMessages);
           const autoRangeStartIndex = autoRange?.startIndex;
           const autoRangeEndIndex = autoRange?.endIndex;
-          // Compute the hide subset up front so it can be persisted on the entry
-          // (deletion restores exactly this set) and reused for the actual hide.
-          const [latestChatBeforeSummaryHide, latestMessagesBeforeSummaryHide] = await Promise.all([
-            chats.getById(input.chatId),
-            chats.listMessages(input.chatId),
-          ]);
-          const latestMetaBeforeSummaryHide = latestChatBeforeSummaryHide
-            ? (parseExtra(latestChatBeforeSummaryHide.metadata) as Record<string, unknown>)
-            : chatMeta;
-          // Do not claim messages that arrived during generation were summarized.
-          // The live list is used only to protect the real current visible tail.
-          const autoHideIds =
-            newText && !shouldReviewSummary && latestMetaBeforeSummaryHide.hideSummarisedMessages === true
-              ? computeSummaryHideIds({
-                  messages: latestMessagesBeforeSummaryHide,
-                  entryMessageIds: autoEntryMessageIds,
-                  tail: resolveRoleplaySummaryTail(latestMetaBeforeSummaryHide.summaryTailMessages),
-                })
-              : [];
-          const updatedChat = await chats.patchMetadata(
-            input.chatId,
-            (currentMeta) => {
-              const activeAgentIds = withoutRetiredChatSummaryAgentIds(currentMeta);
-              const basePatch: Record<string, unknown> = {
-                automaticSummaryEnabled: true,
-                lastAutomaticSummaryMessageId: latestAssistantMessageId,
-                ...(activeAgentIds ? { activeAgentIds } : {}),
-              };
-              if (!newText || shouldReviewSummary) return basePatch;
+          let hiddenMessageIds: string[] = [];
+          const updatedChat = await withChatMetadataPatchQueue(input.chatId, async () => {
+            const [latestChatBeforeSummaryHide, latestMessagesBeforeSummaryHide] = await Promise.all([
+              chats.getById(input.chatId),
+              chats.listMessages(input.chatId),
+            ]);
+            if (!latestChatBeforeSummaryHide) return null;
+            const latestMetaBeforeSummaryHide = parseExtra(latestChatBeforeSummaryHide.metadata) as Record<
+              string,
+              unknown
+            >;
+            const autoHideIds =
+              newText && !shouldReviewSummary && latestMetaBeforeSummaryHide.hideSummarisedMessages === true
+                ? computeSummaryHideIds({
+                    messages: latestMessagesBeforeSummaryHide,
+                    entryMessageIds: autoEntryMessageIds,
+                    tail: resolveRoleplaySummaryTail(latestMetaBeforeSummaryHide.summaryTailMessages),
+                  })
+                : [];
+            if (autoHideIds.length > 0) {
+              try {
+                hiddenMessageIds = await chats.bulkSetHiddenFromAI(input.chatId, autoHideIds, true);
+              } catch (err) {
+                logger.error(err, "[chat-summary] Failed to auto-hide summarized roleplay messages");
+              }
+            }
 
-              const now = new Date().toISOString();
-              const appended = appendChatSummaryEntryToMetadata(
-                currentMeta,
-                {
-                  kind: "rolling",
-                  origin: "automated",
-                  sourceMode: "agent",
-                  ...(parsedSummary.title ? { title: parsedSummary.title } : {}),
-                  content: newText,
-                  enabled: true,
-                  messageCount: selectedMessages.length,
-                  rangeStartIndex: autoRangeStartIndex,
-                  rangeEndIndex: autoRangeEndIndex,
-                  messageIds: autoEntryMessageIds,
-                  ...(autoHideIds.length > 0 ? { hiddenMessageIds: autoHideIds } : {}),
-                  promptTemplateId:
-                    typeof chatMeta.activeSummaryPromptTemplateId === "string"
-                      ? chatMeta.activeSummaryPromptTemplateId
-                      : null,
-                  createdAt: now,
-                  updatedAt: now,
+            try {
+              const updated = await chats.patchMetadata(
+                input.chatId,
+                (currentMeta) => {
+                  const activeAgentIds = withoutRetiredChatSummaryAgentIds(currentMeta);
+                  const basePatch: Record<string, unknown> = {
+                    automaticSummaryEnabled: true,
+                    lastAutomaticSummaryMessageId: latestAssistantMessageId,
+                    ...(activeAgentIds ? { activeAgentIds } : {}),
+                  };
+                  if (!newText || shouldReviewSummary) return basePatch;
+
+                  const now = new Date().toISOString();
+                  const appended = appendChatSummaryEntryToMetadata(
+                    currentMeta,
+                    {
+                      kind: "rolling",
+                      origin: "automated",
+                      sourceMode: "agent",
+                      ...(parsedSummary.title ? { title: parsedSummary.title } : {}),
+                      content: newText,
+                      enabled: true,
+                      messageCount: selectedMessages.length,
+                      rangeStartIndex: autoRangeStartIndex,
+                      rangeEndIndex: autoRangeEndIndex,
+                      messageIds: autoEntryMessageIds,
+                      ...(hiddenMessageIds.length > 0 ? { hiddenMessageIds } : {}),
+                      promptTemplateId:
+                        typeof chatMeta.activeSummaryPromptTemplateId === "string"
+                          ? chatMeta.activeSummaryPromptTemplateId
+                          : null,
+                      createdAt: now,
+                      updatedAt: now,
+                    },
+                    { createId: newId, now },
+                  );
+                  createdEntry = appended.entry;
+                  summaryEntries = appended.entries;
+                  return { ...basePatch, summary: appended.summary, summaryEntries: appended.entries };
                 },
-                { createId: newId, now },
+                { touchUpdatedAt: false, metadataQueueHeld: true },
               );
-              createdEntry = appended.entry;
-              summaryEntries = appended.entries;
-              return { ...basePatch, summary: appended.summary, summaryEntries: appended.entries };
-            },
-            { touchUpdatedAt: false },
-          );
+              if (!updated && hiddenMessageIds.length > 0) {
+                await chats.bulkSetHiddenFromAI(input.chatId, hiddenMessageIds, false);
+              }
+              return updated;
+            } catch (err) {
+              if (hiddenMessageIds.length > 0) {
+                await chats.bulkSetHiddenFromAI(input.chatId, hiddenMessageIds, false);
+              }
+              throw err;
+            }
+          });
 
           if (updatedChat) {
             chatMeta = parseExtra(updatedChat.metadata) as Record<string, unknown>;
@@ -7815,19 +8153,6 @@ export async function generateRoutes(app: FastifyInstance) {
               });
             } else {
               const combined = typeof chatMeta.summary === "string" ? chatMeta.summary : newText;
-              // Opt-in token compression: hide the messages this summary covered
-              // (except the protected recent tail, already excluded in autoHideIds)
-              // so the summary is a net token reduction. Best-effort; never aborts
-              // the stream. The same set is persisted on the entry above.
-              let hiddenMessageIds: string[] = [];
-              if (autoHideIds.length > 0) {
-                try {
-                  await chats.bulkSetHiddenFromAI(input.chatId, autoHideIds, true);
-                  hiddenMessageIds = autoHideIds;
-                } catch (err) {
-                  logger.error(err, "[chat-summary] Failed to auto-hide summarized roleplay messages");
-                }
-              }
               sendSseEvent(reply, {
                 type: "chat_summary",
                 data: { summary: combined, entry: createdEntry, entries: summaryEntries, hiddenMessageIds },
@@ -8994,6 +9319,11 @@ export async function generateRoutes(app: FastifyInstance) {
                     chatName: chat.name,
                     preferredTargetLorebookId,
                     writableLorebookIds,
+                    writableLorebooks: Array.isArray(agentContext.memory._writableLorebooks)
+                      ? (agentContext.memory._writableLorebooks as Array<{ id: string; name: string }>)
+                      : undefined,
+                    lorebookNamingScheme: getLorebookNamingScheme(resultAgent?.settings),
+                    worldName: agentContext.characters[0]?.world ?? chat.name,
                     updates,
                     revectorizeEntry: memoryRecallVectorizerAvailable
                       ? async (entry) => {
@@ -9818,7 +10148,12 @@ export async function generateRoutes(app: FastifyInstance) {
         // persisted edit (or no-op result) before releasing TTS.
         if (activatedTextRewriteRunAgents.length > 0) {
           await sendAssistantMessageReady();
-          if (chatMode === "roleplay" && assistantMessageReadySent) moveToActiveAgentRuns();
+          if (chatMode === "roleplay" && assistantMessageReadySent) {
+            moveToActiveAgentRuns(
+              currentIterationSavedMsg!.id,
+              lastSavedSwipeIndex ?? currentIterationSavedMsg!.activeSwipeIndex ?? 0,
+            );
+          }
         }
 
         if (!recoveredAlreadyAppliedOwnerTurn && !abortController.signal.aborted) {
@@ -10287,5 +10622,5 @@ export async function generateRoutes(app: FastifyInstance) {
 
   await registerDryRunRoute(app);
   await registerRawRoute(app);
-  await registerRetryAgentsRoute(app, activeCustomLorebookReadBehindRuns);
+  await registerRetryAgentsRoute(app, activeCustomLorebookReadBehindRuns, activeAgentRuns);
 }
