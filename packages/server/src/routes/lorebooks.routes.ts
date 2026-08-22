@@ -346,6 +346,16 @@ function buildCompatibleLorebookExport(lb: Record<string, unknown>, entries: Arr
     entries: exportedEntries,
   };
 }
+
+const RAW_ENTRY_MARKER = "@@MARINARA_ENTRY";
+
+function escapeRawLorebookContent(content: string): string {
+  return content.replace(
+    /^@@MARINARA_ENTRY(?=\s|$)/gm,
+    "\\@@MARINARA_ENTRY",
+  );
+}
+
 function buildRawLorebookExport(entries: Array<Record<string, unknown>>): string {
   return entries
     .map((entry, index) => {
@@ -353,9 +363,11 @@ function buildRawLorebookExport(entries: Array<Record<string, unknown>>): string
         String(entry.name ?? "").trim() ||
         `Entry ${index + 1}`;
 
-      const content = String(entry.content ?? "").trim();
+      const content = escapeRawLorebookContent(
+        String(entry.content ?? "").trim(),
+      );
 
-      return `# ${name}\n${content}`;
+      return `${RAW_ENTRY_MARKER} ${JSON.stringify(name)}\n${content}`;
     })
     .join("\n\n");
 }
