@@ -502,10 +502,12 @@ export async function resolveIllustratorCharacterReferences(args: {
     if (match) selected.set(match.id, match);
   }
 
-  for (const source of sources) {
-    if (selected.has(source.id)) continue;
-    if (source.promptAliases.some((alias) => textContainsAlias(normalizedPromptText, alias))) {
-      selected.set(source.id, source);
+  if (requestedNames.length === 0) {
+    for (const source of sources) {
+      if (selected.has(source.id)) continue;
+      if (source.promptAliases.some((alias) => textContainsAlias(normalizedPromptText, alias))) {
+        selected.set(source.id, source);
+      }
     }
   }
 

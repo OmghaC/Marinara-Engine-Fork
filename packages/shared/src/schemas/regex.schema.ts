@@ -42,6 +42,7 @@ function validateCreateLorebookTargets(
 
 function validateCreateRegexScript(
   data: {
+    findRegex?: string;
     minDepth?: number | null;
     maxDepth?: number | null;
     purpose?: "message" | "lorebook_keyword_preprocessor";
@@ -51,10 +52,12 @@ function validateCreateRegexScript(
 ): void {
   validateDepthRange(data, ctx);
   validateCreateLorebookTargets(data, ctx);
+  validatePatternSafety(data, ctx);
 }
 
 function validateUpdateRegexScript(
   data: {
+    findRegex?: string;
     minDepth?: number | null;
     maxDepth?: number | null;
     purpose?: "message" | "lorebook_keyword_preprocessor";
@@ -63,6 +66,7 @@ function validateUpdateRegexScript(
   ctx: z.RefinementCtx,
 ): void {
   validateDepthRange(data, ctx);
+
   if (data.purpose === "lorebook_keyword_preprocessor" && data.lorebookIds?.length === 0) {
     ctx.addIssue({
       code: z.ZodIssueCode.custom,
@@ -70,6 +74,8 @@ function validateUpdateRegexScript(
       message: "Select at least one target lorebook.",
     });
   }
+
+  validatePatternSafety(data, ctx);
 }
 
 const regexScriptShape = z.object({
@@ -130,17 +136,9 @@ function validateImportedRegexScript(
   validatePatternSyntax(data, ctx);
 }
 
-function validateEditableRegexScript(
-  data: { findRegex?: string; minDepth?: number | null; maxDepth?: number | null },
-  ctx: z.RefinementCtx,
-): void {
-  validateDepthRange(data, ctx);
-  validatePatternSafety(data, ctx);
-}
-
-export const createRegexScriptSchema = regexScriptShape.superRefine(validateEditableRegexScript);
+export const createRegexScriptSchema = regexScriptShape.superRefine(validateCreateRegexScript);
 export const importRegexScriptSchema = regexScriptShape.superRefine(validateImportedRegexScript);
-export const updateRegexScriptSchema = regexScriptShape.partial().superRefine(validateEditableRegexScript);
+export const updateRegexScriptSchema = regexScriptShape.partial().superRefine(validateUpdateRegexScript);
 export const reorderRegexScriptsSchema = z.object({
   scriptIds: z.array(z.string().min(1)),
 });

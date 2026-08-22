@@ -1032,7 +1032,7 @@ export function RegexScriptEditor() {
                   )}
                 </div>
               </>
-            ))}
+            )}
           </FieldGroup>
 
           {/* ── Trim Strings ── */}
