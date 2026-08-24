@@ -97,6 +97,8 @@ import { toast } from "sonner";
 import { MessageThinkingModal } from "./MessageThinkingModal";
 import { MESSAGE_ACTION_ICON_SIZE, MessageActionButton } from "./MessageActionButton";
 import { RoleplayStoryboardMessageMedia } from "./RoleplayStoryboardMessageMedia";
+import { OmghaMessageRenderer } from "./omgha/OmghaMessageRenderer";
+import { useGameStateStore } from "@/stores/game-state.store";
 
 const MESSAGE_SWIPE_ICON_SIZE = "1.15em";
 const MESSAGE_DOUBLE_TAP_MS = 320;
@@ -1790,6 +1792,14 @@ export const ChatMessage = memo(function ChatMessage({
   const isSystem = message.role === "system";
   const isNarrator = message.role === "narrator";
   const isRoleplay = chatMode === "roleplay";
+  
+  // OmghaRenderer needs ability to read GameStateStore, it'll be passed as props to React component.
+  const currentGameState = useGameStateStore((state) => state.current);
+  const customTrackerFields = currentGameState?.playerStats && 
+    Array.isArray(currentGameState.playerStats.customTrackerFields)
+    ? currentGameState.playerStats.customTrackerFields
+    : [];
+
   const {
     chatFontSize,
     chatFontColor,
@@ -2745,6 +2755,19 @@ export const ChatMessage = memo(function ChatMessage({
     ],
   );
 
+  // Omgha UI is rendered via special tag inside LLM ouptut. 
+  const omghaRenderedContent = 
+    isRoleplay && !isUser ? (
+      <OmghaMessageRenderer
+        content={text}
+        renderText={renderStreamingText}
+        customTrackerFields={customTrackerFields}
+        playerName={userName}
+      />
+    ) : (
+      renderContent
+    );
+
   // Translated text is rendered through the same markdown pipeline as the
   // message so bold/italics/quotes format identically.
   const renderedTranslation = useMemo(
@@ -2964,7 +2987,7 @@ export const ChatMessage = memo(function ChatMessage({
             ) : showTranslationOnly ? (
               renderedTranslation
             ) : (
-              renderedContent
+              omghaRenderedContent
             )}
             {isStreaming && (
               <span className="ml-0.5 inline-block h-4 w-[0.125rem] animate-pulse rounded-full bg-blue-400" />
