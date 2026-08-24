@@ -231,6 +231,10 @@ import {
   recordLongTermMemoryPromptAccepted,
   type LongTermMemoryRecallReceipt,
 } from "../services/generation/long-term-memory-runtime.js";
+import {
+  finalizeCapabilityAgentResults,
+  prepareCapabilityAgentContexts,
+} from "../services/capability-packages/capability-agent-runtime.service.js";
 import { newId } from "../utils/id-generator.js";
 import {
   appendGenerationTailMessages,
@@ -242,6 +246,7 @@ import {
   formatConversationInstructionsForWrap,
   extractFileAttachmentInputs,
   buildGenerationGuideInstruction,
+  findInventoryTrackerAcquisitions,
   buildUserMessageRegenerationPromptFromSource,
   buildLockedPlayerStatsArrayPatch,
   buildLockedInventoryTrackerPatch,
@@ -481,7 +486,7 @@ import {
   resolveLorebookTokenBudget,
 } from "../services/generation/lorebook-generation-runtime.js";
 import { createAgentLorebookTriggerResolver } from "../services/generation/agent-lorebook-triggers.js";
-import { addLocationEntry, addInventoryEntry, upsertQuest, addNpcEntry } from "../services/game/journal.service.js";
+import { addInventoryEntry, addLocationEntry, upsertQuest, addNpcEntry } from "../services/game/journal.service.js";
 import { updateJournal } from "../services/generation/game-journal-runtime.js";
 import { buildGmFormatReminder } from "../services/game/gm-prompts.js";
 import {
@@ -912,10 +917,13 @@ export async function generateRoutes(app: FastifyInstance) {
     // awaits DB/connection work, so delaying this left a small double-submit
     // window where two requests for the same chat could both pass the guard.
     const abortController = new AbortController();
+    const agentAbortController = new AbortController();
+    const agentSignal = AbortSignal.any([abortController.signal, agentAbortController.signal]);
     const generationId = randomUUID();
     const customLorebookReadBehindRunKeys = new Set<string>();
     const activeGenerationRecord: ActiveGeneration = {
       abortController,
+      agentAbortController,
       backendUrl: null,
       messageId: null,
       swipeIndex: null,
@@ -1894,7 +1902,7 @@ export async function generateRoutes(app: FastifyInstance) {
                   },
                 }
               : {}),
-            signal: abortController.signal,
+            signal: agentSignal,
           };
           const latestUserMessage = [...allChatMessages].reverse().find((message: any) => message.role === "user");
           const routingEvents = createAgentEventDispatcher({
@@ -2219,6 +2227,16 @@ export async function generateRoutes(app: FastifyInstance) {
           messages: T[],
         ): T[] => resolvePromptMessageMacros(messages, promptMacroContext, historyMacroProfilesById);
         const resolvePromptMacros = (value: string) => resolveMacros(value, promptMacroContext);
+        const resolvePersonaPromptMacros = (value: string) =>
+          resolveMacros(value, promptMacroContext, deferCharacterMacros ? { deferCharacterMacros: "all" } : undefined);
+        personaDescription = resolvePersonaPromptMacros(personaDescription);
+        personaFields = {
+          ...personaFields,
+          personality: resolvePersonaPromptMacros(personaFields.personality ?? ""),
+          scenario: resolvePersonaPromptMacros(personaFields.scenario ?? ""),
+          backstory: resolvePersonaPromptMacros(personaFields.backstory ?? ""),
+          appearance: resolvePersonaPromptMacros(personaFields.appearance ?? ""),
+        };
         const resolvePromptMacrosWithoutVariableWrites = (value: string) =>
           resolveMacrosForPreview(value, promptMacroContext, { trimResult: false });
         const resolvePromptMacrosForLorebook = (value: string) =>
@@ -3491,8 +3509,18 @@ export async function generateRoutes(app: FastifyInstance) {
             mode,
             targetCharacterIds,
             personaId: selectedPersonaId,
+            placedAgentTypes: [...runtimeAgentSectionTypes],
           });
-          const blocks = [...promptContext.blocks];
+          const placedPackageIds = new Set<string>();
+          for (const block of promptContext.packageBlocks) {
+            const tokens = runtimeAgentSectionTokens.get(block.packageId);
+            if (tokens && replaceRuntimeAgentSection(messages, tokens, block.text)) {
+              placedPackageIds.add(block.packageId);
+            }
+          }
+          const blocks = promptContext.packageBlocks
+            .filter((block) => !placedPackageIds.has(block.packageId))
+            .map((block) => block.text);
           const eventBlock = await collectRoleplayEventContext(db, input.chatId, targetCharacterIds);
           if (eventBlock) blocks.push(eventBlock);
           if (blocks.length > 0) {
@@ -3665,6 +3693,7 @@ export async function generateRoutes(app: FastifyInstance) {
               characterSprites: gmCtx.characterSprites,
               language: gmCtx.language,
               rating: gmCtx.rating,
+              enableQuickTimeEvents: gmCtx.enableQuickTimeEvents,
               gameSpecialInstructions: gmCtx.gameSpecialInstructions,
               canGenerateBackgrounds: gmCtx.canGenerateBackgrounds,
               artStylePrompt: gmCtx.artStylePrompt,
@@ -4048,6 +4077,7 @@ export async function generateRoutes(app: FastifyInstance) {
                 }
               : null,
           memory: {},
+          lorebookEntryCounts: promptMacroContext.lorebookEntryCounts,
           writableLorebookIds: null,
           chatSummary: activeChatSummary,
           authorNotes: authorNotes || null,
@@ -4083,7 +4113,7 @@ export async function generateRoutes(app: FastifyInstance) {
                 },
               }
             : {}),
-          signal: abortController.signal,
+          signal: agentSignal,
         };
 
         const latestBeholderState = await loadPriorBeholderState({
@@ -4910,11 +4940,16 @@ export async function generateRoutes(app: FastifyInstance) {
           if (imagePromptInstructions) memory._imagePromptInstructions = imagePromptInstructions;
           return { ...trackerContext, memory };
         };
+        let preparedCapabilityPostContext: AgentContext | null = null;
         const pipeline = createAgentPipeline(
           pipelineAgents,
           agentContext,
           sendAgentEventAfterMainStream,
           resolveAgentContext,
+          async (agents, context) => {
+            preparedCapabilityPostContext = await prepareCapabilityAgentContexts(agents, context);
+            return preparedCapabilityPostContext;
+          },
         );
         let directorSecretPlotResults: AgentResult[] = [];
         let directorSecretPlotArcForPrompt: unknown = directorSecretPlotMemory.overarchingArc;
@@ -5435,7 +5470,7 @@ export async function generateRoutes(app: FastifyInstance) {
             chatMode,
             characterIds: promptCharacterIds,
             messages: finalMessages.map(({ role, content }) => ({ role, content })),
-            signal: abortController.signal,
+            signal: agentSignal,
             debugMode: requestDebug || isDebug,
           });
           if (recall) {
@@ -8328,7 +8363,10 @@ export async function generateRoutes(app: FastifyInstance) {
                     : null;
                 const phaseRetryContext: AgentContext =
                   agentCfg.phase === "post_processing"
-                    ? { ...agentContext, mainResponse: completedResponse }
+                    ? {
+                        ...(preparedCapabilityPostContext ?? postAgentContext),
+                        mainResponse: completedResponse,
+                      }
                     : agentContext;
                 const retryCtx: AgentContext = historicalLorebookTarget
                   ? (buildHistoricalLorebookKeeperContext(
@@ -8380,6 +8418,12 @@ export async function generateRoutes(app: FastifyInstance) {
           }
 
           postResults = postResults.map(markLorebookResultForApproval);
+
+          postResults = await finalizeCapabilityAgentResults(
+            postResults,
+            resolvedAgents,
+            preparedCapabilityPostContext ?? postAgentContext,
+          );
 
           // Finalize expression results before streaming/persisting them so
           // required persona/character entries are visible immediately.
@@ -9072,10 +9116,8 @@ export async function generateRoutes(app: FastifyInstance) {
                 const psData = result.data as Record<string, unknown>;
                 const hasStats = Array.isArray(psData.stats);
                 const hasStatus = typeof psData.status === "string";
-                const hasInventory = Array.isArray(psData.inventory);
                 const bars = hasStats ? (psData.stats as any[]) : [];
                 const status = hasStatus ? (psData.status as string) : "";
-                const inventory = hasInventory ? (psData.inventory as any[]) : [];
 
                 // Ensure a snapshot exists for this (messageId, swipeIndex).
                 // If world-state didn't create one, updateByMessage clones the
@@ -9091,10 +9133,8 @@ export async function generateRoutes(app: FastifyInstance) {
                 const personaPatch = buildLockedPersonaTrackerPatch({
                   stats: bars,
                   status,
-                  inventory,
                   hasStats,
                   hasStatus,
-                  hasInventory,
                   snapshot: snap,
                   lockState: personaLockState,
                 });
@@ -9107,23 +9147,6 @@ export async function generateRoutes(app: FastifyInstance) {
                 if (personaPatch.changed) {
                   logger.debug("[game_state_patch] persona-stats: %j", personaPatch.patch);
                   sendSseEvent(reply, { type: "game_state_patch", data: personaPatch.patch });
-                }
-
-                // Auto-populate journal: inventory changes
-                if (snap && personaPatch.inventory.length > 0) {
-                  const existingInv = snap?.playerStats
-                    ? typeof snap.playerStats === "string"
-                      ? ((JSON.parse(snap.playerStats) as any).inventory ?? [])
-                      : ((snap.playerStats as any).inventory ?? [])
-                    : [];
-                  const oldNames = new Set((existingInv as any[]).map((i: any) => i.name));
-                  for (const item of personaPatch.inventory) {
-                    if (!oldNames.has(item.name)) {
-                      updateJournal(app.db, input.chatId, (j) =>
-                        addInventoryEntry(j, item.name, "acquired", item.quantity ?? 1),
-                      );
-                    }
-                  }
                 }
               } catch (err) {
                 logger.error(err, "[generate] Failed to apply persona-stats tracker update");
@@ -9147,6 +9170,7 @@ export async function generateRoutes(app: FastifyInstance) {
                   snap = await gameStateStore.getByMessage(messageId, targetSwipeIndex);
                 }
                 const lockState = snap ? parseGameStateRow(snap as Record<string, unknown>) : null;
+                const previousPlayerStats = parseSnapshotPlayerStats(snap);
                 const inventoryTrackerPatch = buildLockedInventoryTrackerPatch({
                   data: result.data as Record<string, unknown>,
                   snapshot: snap,
@@ -9162,6 +9186,18 @@ export async function generateRoutes(app: FastifyInstance) {
                     .where(eq(gameStateSnapshotsTable.id, snap.id));
                 }
                 if (inventoryTrackerPatch.changed) {
+                  const acquisitions = findInventoryTrackerAcquisitions(
+                    previousPlayerStats,
+                    inventoryTrackerPatch.playerStats,
+                  );
+                  if (acquisitions.length > 0) {
+                    await updateJournal(app.db, input.chatId, (journal) =>
+                      acquisitions.reduce(
+                        (nextJournal, item) => addInventoryEntry(nextJournal, item.name, "acquired", item.quantity),
+                        journal,
+                      ),
+                    );
+                  }
                   logger.debug("[game_state_patch] inventory-tracker: %j", inventoryTrackerPatch.values);
                   sendSseEvent(reply, { type: "game_state_patch", data: inventoryTrackerPatch.patch });
                 }
@@ -9329,7 +9365,7 @@ export async function generateRoutes(app: FastifyInstance) {
                       ? async (entry) => {
                           await warmLorebookEntryEmbeddings(app.db, [entry], {
                             embeddingSource: memoryRecallEmbeddingSource,
-                            signal: abortController.signal,
+                            signal: agentSignal,
                           });
                         }
                       : undefined,
@@ -9574,7 +9610,7 @@ export async function generateRoutes(app: FastifyInstance) {
                       decisionReason: backgroundDecisionReason,
                       gameState: latestGameState,
                       recentMessages: agentContext.recentMessages,
-                      signal: abortController.signal,
+                      signal: agentSignal,
                       debugLog,
                     });
 
@@ -10593,12 +10629,23 @@ export async function generateRoutes(app: FastifyInstance) {
 
     const agentRuns = [...(activeAgentRuns.get(chatId) ?? [])];
     const activeGeneration = activeGenerations.get(chatId);
-    const targets =
-      body.agentsOnly === true ? agentRuns : [...(activeGeneration ? [activeGeneration] : []), ...agentRuns];
-    if (targets.length === 0) return reply.send({ aborted: false, reason: "No active generation for this chat" });
+    const targets = [...(activeGeneration ? [activeGeneration] : []), ...agentRuns];
+    const abortControllers = Array.from(
+      new Set(
+        body.agentsOnly === true
+          ? [
+              ...(activeGeneration?.agentAbortController ? [activeGeneration.agentAbortController] : []),
+              ...agentRuns.map((run) => run.agentAbortController ?? run.abortController),
+            ]
+          : targets.map((target) => target.abortController),
+      ),
+    );
+    if (abortControllers.length === 0) {
+      return reply.send({ aborted: false, reason: "No active generation for this chat" });
+    }
 
-    logger.info("[abort] Explicit abort requested for %d run(s) in chat: %s", targets.length, chatId);
-    for (const target of targets) target.abortController.abort();
+    logger.info("[abort] Explicit abort requested for %d run(s) in chat: %s", abortControllers.length, chatId);
+    for (const controller of abortControllers) controller.abort();
 
     // An agent tail may overlap a newer reply on the same backend. Its scoped
     // AbortSignal is safe; a backend-wide abort endpoint is not.
@@ -10617,7 +10664,7 @@ export async function generateRoutes(app: FastifyInstance) {
     // Keep the entry registered until the generation route reaches its
     // identity-checked finally block. Deleting here opens a same-chat race where
     // a replacement request can register before the aborted request has unwound.
-    return reply.send({ aborted: true, count: targets.length });
+    return reply.send({ aborted: true, count: abortControllers.length });
   });
 
   await registerDryRunRoute(app);

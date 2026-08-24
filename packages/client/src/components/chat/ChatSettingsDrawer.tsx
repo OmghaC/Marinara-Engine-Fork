@@ -22,16 +22,18 @@ import {
   AlertTriangle,
   GripVertical,
   MessageCircle,
+  MessageSquareQuote,
   Bot,
   CalendarClock,
   Camera,
+  Clapperboard,
   RefreshCw,
   Settings2,
   Info,
   ArrowRightLeft,
+  Archive,
   Unlink,
   Brain,
-  Maximize2,
   Vibrate,
   Feather,
   Paintbrush,
@@ -88,14 +90,16 @@ import type { AvatarCrop } from "@marinara-engine/shared";
 import { cn, getAvatarCropStyle } from "../../lib/utils";
 import { showAlertDialog, showConfirmDialog, showPromptDialog } from "../../lib/app-dialogs";
 import { HelpTooltip } from "../ui/HelpTooltip";
-import { ExpandedTextarea } from "../ui/ExpandedTextarea";
+import { MacroTextarea } from "../ui/MacroTextarea";
 import { Modal } from "../ui/Modal";
 import { DraftNumberInput } from "../ui/DraftNumberInput";
 import {
   AGENT_SETTINGS_SURFACE_CLASS,
   AgentCategorySection,
   AgentDefaultStatus,
+  AgentSettingsActionButton,
   AgentSettingsCard,
+  AgentSettingsSegmentedControl,
   AgentSettingsSubsection,
   AgentSettingsTextarea,
   AgentSettingsToggle,
@@ -107,7 +111,7 @@ import { AgentPromptTemplateSelect } from "./AgentPromptTemplateSelect";
 import { HapticConnectionPanel } from "./HapticConnectionPanel";
 import { HAPTIC_SENSITIVITY_OPTIONS } from "./haptic-sensitivity-options";
 import { ChatModeIcon } from "./ChatModeIcon";
-import { SettingsSwitch, SettingsSwitchTrack } from "../panels/settings/SettingControls";
+import { SettingsSwitch } from "../panels/settings/SettingControls";
 import { ChoiceSelectionModal } from "../presets/ChoiceSelectionModal";
 import { SecretPlotPanel } from "../agents/SecretPlotPanel";
 import { SummariesEditorModal } from "./SummariesEditorModal";
@@ -164,7 +168,7 @@ import {
   stepCadenceValue,
 } from "../../lib/agent-cadence";
 import { characterMatchesSearch, getCharacterTitle, parseCharacterDisplayData } from "../../lib/character-display";
-import { buildRoleplayAgentSettingsOrder } from "../../lib/agent-settings-order";
+import { buildRoleplayAgentSettingsOrder, hasStandaloneRoleplayAgentSettings } from "../../lib/agent-settings-order";
 import { extractCreatorNotesCss } from "../../lib/creator-notes-css";
 import { isLorebookScopeActiveForChat } from "../../lib/lorebook-scope";
 import { addSilentGreetingSwipes } from "../../lib/message-swipes";
@@ -359,6 +363,20 @@ function getAgentSettingsMenuId(chatId: string, agentId: string): string {
   return `chat-settings-agent-menu-${chatId}-${agentId}`.replace(/[^a-zA-Z0-9_-]/g, "-");
 }
 
+const ACTIVE_AGENT_SETUP_DESCRIPTION_MARKERS = [
+  "Add the Agent in Chat Settings",
+  "Add as both a Command and an Agent in Chat Settings",
+  "Enable it per chat from Chat Settings",
+] as const;
+
+function getActiveAgentMenuDescription(description: string): string {
+  const cutoff = ACTIVE_AGENT_SETUP_DESCRIPTION_MARKERS.reduce((earliest, marker) => {
+    const index = description.indexOf(marker);
+    return index >= 0 ? Math.min(earliest, index) : earliest;
+  }, description.length);
+  return description.slice(0, cutoff).trim();
+}
+
 const GAME_VIDEO_BUILT_IN_PROMPT_TEMPLATE_IDS = new Set(
   GAME_VIDEO_BUILT_IN_PROMPT_TEMPLATES.map((template) => template.id),
 );
@@ -419,7 +437,7 @@ function renderRoleplayAgentMenuIcon(agentId: string, variant: "card" | "chip" =
     case "prose-guardian":
       return <Feather size={size} className={className} />;
     case "director":
-      return <Sparkles size={size} className={className} />;
+      return <Clapperboard size={size} className={className} />;
     case "continuity":
       return <ShieldCheck size={size} className={className} />;
     case "html":
@@ -429,7 +447,7 @@ function renderRoleplayAgentMenuIcon(agentId: string, variant: "card" | "chip" =
     case "knowledge-router":
       return <ArrowRightLeft size={size} className={className} />;
     case "expression":
-      return <Image size={size} className={className} />;
+      return <VenetianMask size={size} className={className} />;
     case "echo-chamber":
       return <MessageCircle size={size} className={className} />;
     case "illustrator":
@@ -441,7 +459,9 @@ function renderRoleplayAgentMenuIcon(agentId: string, variant: "card" | "chip" =
     case "haptic":
       return <Vibrate size={size} className={className} />;
     case "long-term-memory":
-      return <Brain size={size} className={className} />;
+      return <Archive size={size} className={className} />;
+    case "memory-nag":
+      return <MessageSquareQuote size={size} className={className} />;
     case "hierarchical-maps":
       return <MapIcon size={size} className={className} />;
     case "custom-agents":
@@ -917,36 +937,21 @@ export function ChatSettingsDrawer({
   );
   const noodleTimelineContextEnabled = metadata.noodleTimelineContextEnabled === true;
   const renderNoodleTimelineContextToggle = () => (
-    <button
-      type="button"
-      onClick={() =>
-        updateMeta.mutate({
-          id: chat.id,
-          noodleTimelineContextEnabled: !noodleTimelineContextEnabled,
-        })
-      }
+    <SettingsSwitch
+      label={localizeUi("ui.chat.chatsettingsdrawer.allowNoodleReferences")}
+      description={localizeUi("ui.chat.chatsettingsdrawer.timelineRefreshesMayIncludeRecentMessagesFromThisChat")}
+      checked={noodleTimelineContextEnabled}
+      onChange={(checked) => updateMeta.mutate({ id: chat.id, noodleTimelineContextEnabled: checked })}
       disabled={updateMeta.isPending}
-      aria-pressed={noodleTimelineContextEnabled}
+      labelPosition="start"
       className={cn(
-        "flex w-full items-center justify-between gap-3 rounded-lg px-3 py-2.5 text-left transition-all disabled:cursor-not-allowed disabled:opacity-60",
+        "justify-between rounded-md px-3 py-2.5 text-left",
         noodleTimelineContextEnabled
           ? "bg-[var(--primary)]/10 ring-1 ring-[var(--primary)]/30"
           : "bg-[var(--secondary)] hover:bg-[var(--accent)]",
       )}
-    >
-      <div className="min-w-0 flex-1">
-        <span className="text-[0.6875rem] font-medium">
-          {localizeUi("ui.chat.chatsettingsdrawer.allowNoodleReferences")}
-        </span>
-        <p className="text-[0.625rem] leading-relaxed text-[var(--muted-foreground)]">
-          {localizeUi("ui.chat.chatsettingsdrawer.timelineRefreshesMayIncludeRecentMessagesFromThisChat")}
-        </p>
-      </div>
-      <SettingsSwitchTrack
-        checked={noodleTimelineContextEnabled}
-        className={cn("mari-chat-option-switch", noodleTimelineContextEnabled && "mari-chat-option-switch--active")}
-      />
-    </button>
+      labelClassName="text-[0.6875rem] font-medium"
+    />
   );
   const { data: currentPromptPresetFull } = usePresetFull(isRoleplayMode ? (chat.promptPresetId ?? null) : null);
   const promptPresetOptionsLoaded = Array.isArray(presets);
@@ -1267,6 +1272,43 @@ export function ChatSettingsDrawer({
     (item) =>
       item.status === "active" && item.manifest.kind.includes("conversation-calls") && item.manifest.entrypoints.client,
   );
+  const chatSettingsPackageByAgentId = useMemo(() => {
+    const packages = new Map<string, (typeof installedCapabilities)[number]>();
+    for (const item of installedCapabilities) {
+      if (
+        item.status === "active" &&
+        item.manifest.entrypoints.client &&
+        item.manifest.contributions?.slots?.includes("chat-settings")
+      ) {
+        packages.set(item.id, item);
+      }
+    }
+    return packages;
+  }, [installedCapabilities]);
+  const renderDownloadedAgentChatSettings = (
+    agent: { id: string; name: string; description: string },
+    className = "mt-2 block overflow-hidden rounded-lg",
+  ) => {
+    if (agent.id === "hierarchical-maps" || agent.id === "long-term-memory") return null;
+    const capabilityPackage = chatSettingsPackageByAgentId.get(agent.id);
+    if (!capabilityPackage) return null;
+    return (
+      <CapabilityElement
+        packageId={capabilityPackage.id}
+        view="settings"
+        capabilityProps={{
+          chatId: chat.id,
+          chatMode,
+          debugMode,
+          agent,
+          connections: chatGenerationConnectionsList,
+          onDirtyChange: setEditorDirty,
+          confirmAction: showConfirmDialog,
+        }}
+        className={className}
+      />
+    );
+  };
   const availableConversationCommandOptions = useMemo(() => {
     return CONVERSATION_COMMAND_TOGGLE_OPTIONS.filter((command) => {
       const agentId = CONVERSATION_COMMAND_AGENT_IDS[command.id];
@@ -1280,6 +1322,20 @@ export function ChatSettingsDrawer({
     const ids = latestChat ? getChatActiveAgentIds(latestChat) : [...activeAgentIds];
     return ids.filter((id) => !deletedBuiltInAgentTypes.has(id));
   }, [activeAgentIds, chat.id, deletedBuiltInAgentTypes, qc]);
+  const setMapsEnabledForChat = useCallback(
+    async (enabled: boolean) => {
+      if (!mapsPackage) return;
+      const current = readLatestActiveAgentIds();
+      await updateMeta.mutateAsync({
+        id: chat.id,
+        ...(enabled ? { enableAgents: true } : {}),
+        activeAgentIds: enabled
+          ? Array.from(new Set([...current, mapsPackage.id]))
+          : current.filter((id) => id !== mapsPackage.id),
+      });
+    },
+    [chat.id, mapsPackage, readLatestActiveAgentIds, updateMeta],
+  );
   const setLtmEnabledForChat = useCallback(
     async (enabled: boolean) => {
       if (!ltmPackageId) return;
@@ -1567,9 +1623,10 @@ export function ChatSettingsDrawer({
       const available = availableAgents.find((agent) => agent.id === agentId);
       const builtIn = installedAgentManifests.find((agent) => agent.id === agentId);
       const config = agentConfigsByType.get(agentId);
+      const description = available?.description ?? config?.description ?? builtIn?.description ?? fallback.description;
       return {
         name: available?.name ?? builtIn?.name ?? config?.name ?? fallback.name,
-        description: available?.description ?? config?.description ?? builtIn?.description ?? fallback.description,
+        description: getActiveAgentMenuDescription(description),
       };
     },
     [agentConfigsByType, availableAgents, installedAgentManifests],
@@ -2067,6 +2124,31 @@ export function ChatSettingsDrawer({
   const ltmAgent = availableAgents.find((agent) => agent.id === ltmPackage?.id);
   const storyboardAgent = availableAgents.find((agent) => agent.id === STORYBOARD_AGENT_ID);
   const beholderAgent = availableAgents.find((agent) => agent.id === "beholder");
+  const standaloneRoleplayAgents = useMemo(
+    () =>
+      metadata.enableAgents === true && isRoleplayMode
+        ? availableAgents.filter((agent) => {
+            if (!activeAgentIds.includes(agent.id) || !hasStandaloneRoleplayAgentSettings(agent.id)) return false;
+            if (agent.id === "hierarchical-maps") return Boolean(mapsPackage);
+            if (agent.id === "long-term-memory") return Boolean(ltmPackage);
+            if (agent.id === STORYBOARD_AGENT_ID || agent.id === "beholder") return true;
+            return chatSettingsPackageByAgentId.has(agent.id);
+          })
+        : [],
+    [
+      activeAgentIds,
+      availableAgents,
+      chatSettingsPackageByAgentId,
+      isRoleplayMode,
+      ltmPackage,
+      mapsPackage,
+      metadata.enableAgents,
+    ],
+  );
+  const standaloneRoleplayAgentIds = useMemo(
+    () => new Set(standaloneRoleplayAgents.map((agent) => agent.id)),
+    [standaloneRoleplayAgents],
+  );
   const [pendingAgentMenuTargetId, setPendingAgentMenuTargetId] = useState<string | null>(null);
   const roleplayAgentMenuLinks = useMemo(() => {
     if (!metadata.enableAgents || !isRoleplayMode || isGame) return [];
@@ -2107,6 +2189,17 @@ export function ChatSettingsDrawer({
     }
     if (beholderAgent) addLink("beholder", activeAgentIds.includes("beholder"), beholderAgent.name);
     if (mapsAgent && mapsPackage) addLink(mapsPackage.id, mapsPackageEnabledForChat, mapsAgent.name);
+    for (const [agentId, capabilityPackage] of chatSettingsPackageByAgentId) {
+      if (
+        agentId === "hierarchical-maps" ||
+        agentId === "long-term-memory" ||
+        links.some((link) => link.id === agentId)
+      ) {
+        continue;
+      }
+      const agent = availableAgents.find((candidate) => candidate.id === agentId);
+      addLink(agentId, activeAgentIds.includes(agentId), agent?.name ?? capabilityPackage.manifest.name);
+    }
     if (activeCustomAgents.length > 0) {
       links.push({
         id: "custom-agents",
@@ -2120,9 +2213,11 @@ export function ChatSettingsDrawer({
   }, [
     activeCustomAgents,
     activeAgentIds,
+    availableAgents,
     beholderAgent,
     cardEvolutionAuditorActive,
     cardEvolutionAuditorAgentMeta.name,
+    chatSettingsPackageByAgentId,
     chat.id,
     continuityActive,
     continuityAgentMeta.name,
@@ -2930,6 +3025,104 @@ export function ChatSettingsDrawer({
     };
   };
 
+  const renderStandaloneRoleplayAgentSettingsCard = (agent: (typeof availableAgents)[number]) => {
+    let settings: React.ReactNode = null;
+
+    if (agent.id === "hierarchical-maps" && mapsPackage) {
+      settings = (
+        <CapabilityElement
+          packageId={mapsPackage.id}
+          view="settings"
+          capabilityProps={{
+            chatId: chat.id,
+            chatName: chat.name,
+            chatMode,
+            debugMode,
+            enabledForChat: mapsPackageEnabledForChat,
+            onEnabledForChatChange: setMapsEnabledForChat,
+            confirmAction: showConfirmDialog,
+            onDirtyChange: setEditorDirty,
+            onOpenLorebook: openLorebookFromSettings,
+            onLorebooksChanged: refreshLorebooks,
+          }}
+          className="block overflow-hidden"
+        />
+      );
+    } else if (agent.id === "long-term-memory" && ltmPackage) {
+      settings = (
+        <CapabilityElement
+          packageId={ltmPackage.id}
+          view="settings"
+          capabilityProps={{
+            chatId: chat.id,
+            enabledForChat: metadata.enableAgents === true && activeAgentIds.includes(ltmPackage.id),
+            chatSettings: {
+              longTermMemoryRecallStyle: metadata.longTermMemoryRecallStyle,
+              longTermMemoryBudgetTokens: metadata.longTermMemoryBudgetTokens,
+              longTermMemoryMaxChunks: metadata.longTermMemoryMaxChunks,
+            },
+            onEnabledForChatChange: setLtmEnabledForChat,
+            onChatSettingsChange: async (patch: Record<string, unknown>) => {
+              await updateMeta.mutateAsync({ id: chat.id, ...patch });
+            },
+            onOpenAgentSettings: () => {
+              void requestClose().then((closed) => {
+                if (closed) useUIStore.getState().openAgentDetail("long-term-memory");
+              });
+            },
+            onDirtyChange: setEditorDirty,
+          }}
+          className="block overflow-hidden"
+        />
+      );
+    } else if (agent.id === STORYBOARD_AGENT_ID) {
+      settings = (
+        <Suspense fallback={null}>
+          <StoryboardChatSettingsPanel
+            chatId={chat.id}
+            metadata={metadata as Record<string, unknown>}
+            onClose={onClose}
+            ownerMode="roleplay"
+          />
+        </Suspense>
+      );
+    } else if (agent.id === "beholder") {
+      settings = (
+        <Suspense fallback={null}>
+          <BeholderChatSettingsPanel
+            chatId={chat.id}
+            onOpenAgentSettings={() => {
+              void requestClose().then((closed) => {
+                if (closed) useUIStore.getState().openAgentDetail("beholder");
+              });
+            }}
+          />
+        </Suspense>
+      );
+    } else {
+      settings = renderDownloadedAgentChatSettings(agent, "block overflow-hidden");
+    }
+
+    if (!settings) return null;
+    return (
+      <AgentSettingsCard
+        key={agent.id}
+        id={getAgentSettingsMenuId(chat.id, agent.id)}
+        icon={renderRoleplayAgentMenuIcon(agent.id)}
+        title={agent.name}
+        description={
+          agent.id === "hierarchical-maps"
+            ? worldMapsSettingsDescription
+            : getActiveAgentMenuDescription(agent.description)
+        }
+        order={getRoleplayAgentSettingsOrder(agent.id)}
+        onRemove={getRoleplayAgentMenuRemoveHandler(agent.id, agent.name)}
+      >
+        {settings}
+      </AgentSettingsCard>
+    );
+  };
+
   const updateAgentPromptTemplateSelection = useCallback(
     (agentId: string, promptTemplateId: string) => {
       const next = { ...readLatestAgentPromptTemplateSelections() };
@@ -3358,7 +3551,6 @@ export function ChatSettingsDrawer({
   const [scenePromptExpanded, setScenePromptExpanded] = useState(false);
   const [scenePromptDraft, setScenePromptDraft] = useState(metadata.sceneSystemPrompt ?? "");
   const [groupScenarioDraft, setGroupScenarioDraft] = useState((metadata.groupScenarioText as string) ?? "");
-  const [groupScenarioExpanded, setGroupScenarioExpanded] = useState(false);
   const gameAgentPool = useMemo(
     () =>
       availableAgents.filter(
@@ -3367,7 +3559,6 @@ export function ChatSettingsDrawer({
           agent.id !== "spotify" &&
           agent.id !== "youtube" &&
           agent.id !== "lorebook-keeper" &&
-          agent.id !== "storyboard" &&
           agent.category !== "custom",
       ),
     [availableAgents],
@@ -3430,6 +3621,28 @@ export function ChatSettingsDrawer({
   useEffect(() => {
     setCampaignArtStyleDraft(campaignArtStyle);
   }, [campaignArtStyle, chat.id]);
+
+  const commitCampaignArtStyle = () => {
+    const nextArtStyle = campaignArtStyleDraft.trim();
+    if (nextArtStyle === campaignArtStyle) return;
+    updateMeta.mutate({
+      id: chat.id,
+      gameSetupConfig: {
+        ...gameSetupConfig,
+        artStylePrompt: nextArtStyle,
+        generatedArtStylePrompt: generatedCampaignArtStyle || campaignArtStyle,
+      },
+    });
+  };
+
+  const commitGameImagePromptInstructions = () => {
+    const stored = (metadata.gameImagePromptInstructions as string) ?? "";
+    if (gameImagePromptInstructionsDraft === stored) return;
+    updateMeta.mutate({
+      id: chat.id,
+      gameImagePromptInstructions: gameImagePromptInstructionsDraft.trim() || null,
+    });
+  };
 
   useEffect(() => {
     modePromptDefaultAppliedRef.current = null;
@@ -4353,52 +4566,27 @@ export function ChatSettingsDrawer({
                 <span className="text-[0.6875rem] font-semibold text-[var(--foreground)]">
                   {localizeUi("ui.chat.chatsettingsdrawer.touchSensitivity")}
                 </span>
-                <div className="grid grid-cols-3 gap-1 rounded-lg bg-[var(--background)]/35 p-1">
-                  {HAPTIC_SENSITIVITY_OPTIONS.map((option) => (
-                    <button
-                      key={option.id}
-                      type="button"
-                      onClick={() => updateMeta.mutate({ id: chat.id, hapticSensitivity: option.id })}
-                      className={cn(
-                        "rounded-md px-2 py-1.5 text-[0.625rem] font-semibold transition-colors",
-                        hapticSensitivity === option.id
-                          ? "bg-[var(--accent)] text-[var(--foreground)] ring-1 ring-[var(--border)]"
-                          : "text-[var(--muted-foreground)] hover:bg-[var(--accent)] hover:text-[var(--foreground)]",
-                      )}
-                      title={localizeUi(option.descriptionKey)}
-                    >
-                      {localizeUi(option.labelKey)}
-                    </button>
-                  ))}
-                </div>
+                <AgentSettingsSegmentedControl<HapticFeedbackSensitivity>
+                  value={hapticSensitivity}
+                  columns={3}
+                  options={HAPTIC_SENSITIVITY_OPTIONS.map((option) => ({
+                    id: option.id,
+                    label: localizeUi(option.labelKey),
+                  }))}
+                  onChange={(hapticSensitivity) => updateMeta.mutate({ id: chat.id, hapticSensitivity })}
+                />
               </div>
-              <button
-                type="button"
-                onClick={() =>
+              <AgentSettingsToggle
+                label={localizeUi("ui.chat.chatsettingsdrawer.incidentalContact")}
+                description={localizeUi("ui.chat.hapticsetupfields.tinyTapsForAccidentalBrushesAndBumps")}
+                enabled={metadata.hapticIncidentalContact === true}
+                onToggle={() =>
                   updateMeta.mutate({
                     id: chat.id,
                     hapticIncidentalContact: metadata.hapticIncidentalContact !== true,
                   })
                 }
-                className="flex w-full items-center justify-between gap-3 rounded-md px-2 py-1.5 text-left text-[0.6875rem] text-[var(--muted-foreground)] transition-colors hover:bg-[var(--accent)] hover:text-[var(--foreground)]"
-                aria-pressed={metadata.hapticIncidentalContact === true}
-              >
-                <span className="min-w-0">
-                  <span className="block font-medium text-[var(--foreground)]">
-                    {localizeUi("ui.chat.chatsettingsdrawer.incidentalContact")}
-                  </span>
-                  <span className="block text-[0.5625rem] leading-snug text-[var(--muted-foreground)]">
-                    {localizeUi("ui.chat.hapticsetupfields.tinyTapsForAccidentalBrushesAndBumps")}
-                  </span>
-                </span>
-                <SettingsSwitchTrack
-                  checked={metadata.hapticIncidentalContact === true}
-                  className={cn(
-                    "mari-chat-option-switch",
-                    metadata.hapticIncidentalContact === true && "mari-chat-option-switch--active",
-                  )}
-                />
-              </button>
+              />
             </div>
             <HapticConnectionPanel
               intifaceUrl={typeof metadata.hapticIntifaceUrl === "string" ? metadata.hapticIntifaceUrl : undefined}
@@ -5718,32 +5906,22 @@ export function ChatSettingsDrawer({
               {/* Merged mode: speaker color option */}
               {!isConversation && (metadata.groupChatMode ?? "merged") === "merged" && (
                 <div className="mt-2">
-                  <button
-                    onClick={() => updateMeta.mutate({ id: chat.id, groupSpeakerColors: !metadata.groupSpeakerColors })}
-                    aria-pressed={Boolean(metadata.groupSpeakerColors)}
-                    className={cn(
-                      "mari-chat-option-field flex w-full items-center justify-between rounded-lg px-3 py-2.5 text-left transition-all",
-                      metadata.groupSpeakerColors && "mari-chat-option-field--active",
+                  <SettingsSwitch
+                    label={localizeUi("ui.chat.chatsettingsdrawer.colorDialogues")}
+                    description={localizeUi(
+                      "ui.chat.chatsettingsdrawer.colorCharacterDialoguesDifferentlyUsingTheSpecialTagsThe",
                     )}
-                  >
-                    <div className="flex-1 min-w-0">
-                      <span className="text-[0.6875rem] font-medium">
-                        {localizeUi("ui.chat.chatsettingsdrawer.colorDialogues")}
-                      </span>
-                      <p className="text-[0.625rem] text-[var(--muted-foreground)]">
-                        {localizeUi(
-                          "ui.chat.chatsettingsdrawer.colorCharacterDialoguesDifferentlyUsingTheSpecialTagsThe",
-                        )}
-                      </p>
-                    </div>
-                    <SettingsSwitchTrack
-                      checked={Boolean(metadata.groupSpeakerColors)}
-                      className={cn(
-                        "mari-chat-option-switch",
-                        metadata.groupSpeakerColors && "mari-chat-option-switch--active",
-                      )}
-                    />
-                  </button>
+                    checked={Boolean(metadata.groupSpeakerColors)}
+                    onChange={(checked) => updateMeta.mutate({ id: chat.id, groupSpeakerColors: checked })}
+                    labelPosition="start"
+                    className={cn(
+                      "justify-between rounded-md px-3 py-2.5 text-left",
+                      metadata.groupSpeakerColors
+                        ? "bg-[var(--primary)]/10 ring-1 ring-[var(--primary)]/30"
+                        : "bg-[var(--secondary)] hover:bg-[var(--accent)]",
+                    )}
+                    labelClassName="text-[0.6875rem] font-medium"
+                  />
                 </div>
               )}
 
@@ -5801,71 +5979,50 @@ export function ChatSettingsDrawer({
                           ? localizeUi("ui.chat.chatsettingsdrawer.availableCharactersRespondOneByOneInTheirListed")
                           : localizeUi("ui.chat.chatsettingsdrawer.charactersRespondOneByOneInTheirListedOrder")}
                   </p>
-                  <button
-                    onClick={() =>
+                  <SettingsSwitch
+                    label={localizeUi("ui.chat.chatsettingsdrawer.addTurnToPrompt")}
+                    description={
+                      metadata.groupTurnPromptEnabled !== false
+                        ? localizeUi(
+                            "ui.chat.chatsettingsdrawer.eachIndividualTurnIncludesAShortRespondingCharacterInstruction",
+                          )
+                        : localizeUi("ui.chat.chatsettingsdrawer.individualTurnsRelyOnContextWithoutAddingATurn")
+                    }
+                    checked={metadata.groupTurnPromptEnabled !== false}
+                    onChange={(checked) =>
                       updateMeta.mutate({
                         id: chat.id,
-                        groupTurnPromptEnabled: metadata.groupTurnPromptEnabled === false,
+                        groupTurnPromptEnabled: checked,
                       })
                     }
-                    aria-pressed={metadata.groupTurnPromptEnabled !== false}
+                    labelPosition="start"
                     className={cn(
-                      "mari-chat-option-field flex w-full items-center justify-between rounded-lg px-3 py-2.5 text-left transition-all",
-                      metadata.groupTurnPromptEnabled !== false && "mari-chat-option-field--active",
+                      "justify-between rounded-md px-3 py-2.5 text-left",
+                      metadata.groupTurnPromptEnabled !== false
+                        ? "bg-[var(--primary)]/10 ring-1 ring-[var(--primary)]/30"
+                        : "bg-[var(--secondary)] hover:bg-[var(--accent)]",
                     )}
-                  >
-                    <div className="min-w-0 flex-1">
-                      <span className="text-[0.6875rem] font-medium">
-                        {localizeUi("ui.chat.chatsettingsdrawer.addTurnToPrompt")}
-                      </span>
-                      <p className="mt-0.5 text-[0.625rem] leading-relaxed text-[var(--muted-foreground)]">
-                        {metadata.groupTurnPromptEnabled !== false
-                          ? localizeUi(
-                              "ui.chat.chatsettingsdrawer.eachIndividualTurnIncludesAShortRespondingCharacterInstruction",
-                            )
-                          : localizeUi("ui.chat.chatsettingsdrawer.individualTurnsRelyOnContextWithoutAddingATurn")}
-                      </p>
-                    </div>
-                    <SettingsSwitchTrack
-                      checked={metadata.groupTurnPromptEnabled !== false}
-                      className={cn(
-                        "mari-chat-option-switch ml-3",
-                        metadata.groupTurnPromptEnabled !== false && "mari-chat-option-switch--active",
-                      )}
-                    />
-                  </button>
+                    labelClassName="text-[0.6875rem] font-medium"
+                  />
                   {!isConversation && (
-                    <button
-                      onClick={() =>
-                        updateMeta.mutate({
-                          id: chat.id,
-                          groupSpeakerNamesInHistory: metadata.groupSpeakerNamesInHistory !== true,
-                        })
+                    <SettingsSwitch
+                      label={localizeUi("ui.chat.chatsettingsdrawer.namePrefixHistory")}
+                      description={
+                        metadata.groupSpeakerNamesInHistory === true
+                          ? localizeUi("ui.chat.chatsettingsdrawer.historyTurnsAreSentAsNameMessageBeforeMerged")
+                          : localizeUi("ui.chat.chatsettingsdrawer.historyTurnsKeepTheirStoredTextBeforeRoleMerging")
                       }
-                      aria-pressed={metadata.groupSpeakerNamesInHistory === true}
+                      checked={metadata.groupSpeakerNamesInHistory === true}
+                      onChange={(checked) => updateMeta.mutate({ id: chat.id, groupSpeakerNamesInHistory: checked })}
+                      labelPosition="start"
                       className={cn(
-                        "mari-chat-option-field flex w-full items-center justify-between rounded-lg px-3 py-2.5 text-left transition-all",
-                        metadata.groupSpeakerNamesInHistory === true && "mari-chat-option-field--active",
+                        "justify-between rounded-md px-3 py-2.5 text-left",
+                        metadata.groupSpeakerNamesInHistory === true
+                          ? "bg-[var(--primary)]/10 ring-1 ring-[var(--primary)]/30"
+                          : "bg-[var(--secondary)] hover:bg-[var(--accent)]",
                       )}
-                    >
-                      <div className="min-w-0 flex-1">
-                        <span className="text-[0.6875rem] font-medium">
-                          {localizeUi("ui.chat.chatsettingsdrawer.namePrefixHistory")}
-                        </span>
-                        <p className="mt-0.5 text-[0.625rem] leading-relaxed text-[var(--muted-foreground)]">
-                          {metadata.groupSpeakerNamesInHistory === true
-                            ? localizeUi("ui.chat.chatsettingsdrawer.historyTurnsAreSentAsNameMessageBeforeMerged")
-                            : localizeUi("ui.chat.chatsettingsdrawer.historyTurnsKeepTheirStoredTextBeforeRoleMerging")}
-                        </p>
-                      </div>
-                      <SettingsSwitchTrack
-                        checked={metadata.groupSpeakerNamesInHistory === true}
-                        className={cn(
-                          "mari-chat-option-switch ml-3",
-                          metadata.groupSpeakerNamesInHistory === true && "mari-chat-option-switch--active",
-                        )}
-                      />
-                    </button>
+                      labelClassName="text-[0.6875rem] font-medium"
+                    />
                   )}
                 </div>
               )}
@@ -5876,44 +6033,25 @@ export function ChatSettingsDrawer({
                   <label className="text-[0.6875rem] font-medium text-[var(--muted-foreground)]">
                     {localizeUi("ui.chat.chatsettingsdrawer.scenarioOverride")}
                   </label>
-                  <div className="relative">
-                    <textarea
-                      value={groupScenarioDraft}
-                      onChange={(e) => setGroupScenarioDraft(e.target.value)}
-                      onBlur={() => {
-                        if (groupScenarioDraft !== (metadata.groupScenarioText ?? "")) {
-                          updateMeta.mutate({ id: chat.id, groupScenarioText: groupScenarioDraft });
-                        }
-                      }}
-                      placeholder={localizeUi(
-                        "ui.chat.chatsettingsdrawer.replaceIndividualCharacterScenariosWithASharedScenarioFor",
-                      )}
-                      rows={4}
-                      className="w-full resize-y rounded-lg bg-[var(--secondary)] px-3 py-2 pr-8 text-xs leading-relaxed outline-none ring-1 ring-transparent transition-shadow focus:ring-[var(--primary)]/40"
-                    />
-                    <button
-                      onClick={() => setGroupScenarioExpanded(true)}
-                      className="absolute right-1.5 top-1.5 rounded p-1 text-[var(--muted-foreground)] transition-colors hover:bg-[var(--accent)] hover:text-[var(--foreground)]"
-                      title={localizeUi("ui.chat.chatsettingsdrawer.expandEditor")}
-                    >
-                      <Maximize2 size="0.75rem" />
-                    </button>
-                  </div>
-                  <ExpandedTextarea
-                    open={groupScenarioExpanded}
-                    onClose={() => {
-                      setGroupScenarioExpanded(false);
+                  <MacroTextarea
+                    title={localizeUi("ui.chat.chatsettingsdrawer.groupScenarioOverride")}
+                    value={groupScenarioDraft}
+                    onChange={setGroupScenarioDraft}
+                    onBlur={() => {
                       if (groupScenarioDraft !== (metadata.groupScenarioText ?? "")) {
                         updateMeta.mutate({ id: chat.id, groupScenarioText: groupScenarioDraft });
                       }
                     }}
-                    title={localizeUi("ui.chat.chatsettingsdrawer.groupScenarioOverride")}
-                    value={groupScenarioDraft}
-                    onChange={setGroupScenarioDraft}
+                    onExpandedClose={() => {
+                      if (groupScenarioDraft !== (metadata.groupScenarioText ?? "")) {
+                        updateMeta.mutate({ id: chat.id, groupScenarioText: groupScenarioDraft });
+                      }
+                    }}
                     placeholder={localizeUi(
                       "ui.chat.chatsettingsdrawer.replaceIndividualCharacterScenariosWithASharedScenarioFor",
                     )}
-                    surface="chat"
+                    rows={4}
+                    className="mari-chrome-field min-h-[6rem] !rounded-md px-3 py-2 pr-8 text-xs leading-relaxed"
                   />
                 </div>
               )}
@@ -5931,35 +6069,23 @@ export function ChatSettingsDrawer({
             >
               <div className="space-y-2">
                 {/* Enable autonomous messages toggle */}
-                <div
-                  className={cn(
-                    "mari-chat-option-field rounded-lg transition-all",
-                    metadata.autonomousMessages && "mari-chat-option-field--active",
-                  )}
-                >
-                  <button
-                    onClick={() => {
-                      updateMeta.mutate({ id: chat.id, autonomousMessages: !metadata.autonomousMessages });
-                    }}
-                    aria-pressed={Boolean(metadata.autonomousMessages)}
-                    className="flex w-full items-center justify-between px-3 py-2.5 text-left"
-                  >
-                    <div className="flex-1 min-w-0">
-                      <span className="text-xs font-medium">
-                        {localizeUi("ui.chat.chatsettingsdrawer.autonomousMessages")}
-                      </span>
-                      <p className="text-[0.625rem] text-[var(--muted-foreground)]">
-                        {localizeUi("ui.chat.chatsettingsdrawer.charactersMessageYouWhenYouReInactiveEvenWithout")}
-                      </p>
-                    </div>
-                    <SettingsSwitchTrack
-                      checked={Boolean(metadata.autonomousMessages)}
-                      className={cn(
-                        "mari-chat-option-switch",
-                        metadata.autonomousMessages && "mari-chat-option-switch--active",
-                      )}
-                    />
-                  </button>
+                <div className="overflow-hidden rounded-md">
+                  <SettingsSwitch
+                    label={localizeUi("ui.chat.chatsettingsdrawer.autonomousMessages")}
+                    description={localizeUi(
+                      "ui.chat.chatsettingsdrawer.charactersMessageYouWhenYouReInactiveEvenWithout",
+                    )}
+                    checked={Boolean(metadata.autonomousMessages)}
+                    onChange={(autonomousMessages) => updateMeta.mutate({ id: chat.id, autonomousMessages })}
+                    labelPosition="start"
+                    className={cn(
+                      "justify-between rounded-md px-3 py-2.5 text-left",
+                      metadata.autonomousMessages
+                        ? "bg-[var(--primary)]/10 ring-1 ring-[var(--primary)]/30"
+                        : "bg-[var(--secondary)] hover:bg-[var(--accent)]",
+                    )}
+                    labelClassName="text-xs font-medium"
+                  />
 
                   {metadata.autonomousMessages && (
                     <div className="border-t border-[var(--border)]/50 px-3 pb-2.5 pt-2">
@@ -5977,7 +6103,7 @@ export function ChatSettingsDrawer({
                                 e.target.value === "numeric" ? (autonomousDailyCapOverride ?? 8) : null,
                             })
                           }
-                          className="w-full rounded-lg bg-[var(--secondary)] px-3 py-2 text-xs outline-none ring-1 ring-transparent transition-shadow focus:ring-[var(--primary)]/40"
+                          className="mari-chrome-field w-full !rounded-md px-3 py-2 text-xs"
                         >
                           <option value="default">
                             {localizeUi("ui.chat.chatsettingsdrawer.defaultChatCeilingTalkativenessBased")}
@@ -5999,7 +6125,7 @@ export function ChatSettingsDrawer({
                                 })
                               }
                               ariaLabel="Numeric chat check-in ceiling"
-                              className="w-24 rounded-md bg-[var(--secondary)] px-2 py-1.5 text-right text-xs outline-none ring-1 ring-transparent transition-shadow focus:ring-[var(--primary)]/40"
+                              className="mari-chrome-field w-24 !rounded-md px-2 py-1.5 text-right text-xs"
                             />
                           </label>
                         )}
@@ -6013,38 +6139,30 @@ export function ChatSettingsDrawer({
 
                 {/* Character exchanges toggle (group chats only) */}
                 {chatCharIds.length > 1 && (
-                  <button
-                    onClick={() => {
-                      updateMeta.mutate({ id: chat.id, characterExchanges: !metadata.characterExchanges });
-                    }}
-                    aria-pressed={Boolean(metadata.characterExchanges)}
+                  <SettingsSwitch
+                    label={localizeUi("ui.chat.chatsettingsdrawer.characterExchanges")}
+                    description={localizeUi("ui.chat.chatsettingsdrawer.charactersChatWithEachOtherInGroupChats")}
+                    checked={Boolean(metadata.characterExchanges)}
+                    onChange={(characterExchanges) => updateMeta.mutate({ id: chat.id, characterExchanges })}
+                    labelPosition="start"
                     className={cn(
-                      "mari-chat-option-field flex w-full items-center justify-between rounded-lg px-3 py-2.5 text-left transition-all",
-                      metadata.characterExchanges && "mari-chat-option-field--active",
+                      "justify-between rounded-md px-3 py-2.5 text-left",
+                      metadata.characterExchanges
+                        ? "bg-[var(--primary)]/10 ring-1 ring-[var(--primary)]/30"
+                        : "bg-[var(--secondary)] hover:bg-[var(--accent)]",
                     )}
-                  >
-                    <div className="flex-1 min-w-0">
-                      <span className="text-xs font-medium">
-                        {localizeUi("ui.chat.chatsettingsdrawer.characterExchanges")}
-                      </span>
-                      <p className="text-[0.625rem] text-[var(--muted-foreground)]">
-                        {localizeUi("ui.chat.chatsettingsdrawer.charactersChatWithEachOtherInGroupChats")}
-                      </p>
-                    </div>
-                    <SettingsSwitchTrack
-                      checked={Boolean(metadata.characterExchanges)}
-                      className={cn(
-                        "mari-chat-option-switch",
-                        metadata.characterExchanges && "mari-chat-option-switch--active",
-                      )}
-                    />
-                  </button>
+                    labelClassName="text-xs font-medium"
+                  />
                 )}
 
                 {/* Conversation schedules toggle */}
-                <button
-                  onClick={() => {
-                    const nextEnabled = !conversationSchedulesEnabled;
+                <SettingsSwitch
+                  label={localizeUi("ui.chat.chatsettingsdrawer.schedules")}
+                  description={localizeUi(
+                    "ui.chat.chatsettingsdrawer.optionalCharacterRoutinesForAvailabilityAndDelays",
+                  )}
+                  checked={conversationSchedulesEnabled}
+                  onChange={(nextEnabled) => {
                     if (nextEnabled && !hasGeneratedConversationSchedules) {
                       if (chatCharIds.length === 0) {
                         updateMeta.mutate({ id: chat.id, conversationSchedulesEnabled: nextEnabled });
@@ -6055,26 +6173,15 @@ export function ChatSettingsDrawer({
                     }
                     updateMeta.mutate({ id: chat.id, conversationSchedulesEnabled: nextEnabled });
                   }}
-                  aria-pressed={conversationSchedulesEnabled}
+                  labelPosition="start"
                   className={cn(
-                    "mari-chat-option-field flex w-full items-center justify-between rounded-lg px-3 py-2.5 text-left transition-all",
-                    conversationSchedulesEnabled && "mari-chat-option-field--active",
+                    "justify-between rounded-md px-3 py-2.5 text-left",
+                    conversationSchedulesEnabled
+                      ? "bg-[var(--primary)]/10 ring-1 ring-[var(--primary)]/30"
+                      : "bg-[var(--secondary)] hover:bg-[var(--accent)]",
                   )}
-                >
-                  <div className="flex-1 min-w-0">
-                    <span className="text-xs font-medium">{localizeUi("ui.chat.chatsettingsdrawer.schedules")}</span>
-                    <p className="text-[0.625rem] text-[var(--muted-foreground)]">
-                      {localizeUi("ui.chat.chatsettingsdrawer.optionalCharacterRoutinesForAvailabilityAndDelays")}
-                    </p>
-                  </div>
-                  <SettingsSwitchTrack
-                    checked={conversationSchedulesEnabled}
-                    className={cn(
-                      "mari-chat-option-switch",
-                      conversationSchedulesEnabled && "mari-chat-option-switch--active",
-                    )}
-                  />
-                </button>
+                  labelClassName="text-xs font-medium"
+                />
 
                 <div ref={scheduleControlsRef} className="scroll-mt-2 space-y-2">
                   {/* Schedule status */}
@@ -6399,7 +6506,7 @@ export function ChatSettingsDrawer({
 
                     {ltmPackage ? (
                       <AgentSettingsCard
-                        icon={<Brain size="0.75rem" className="mt-0.5 text-[var(--primary)]" />}
+                        icon={<Archive size="0.75rem" className="mt-0.5 text-[var(--primary)]" />}
                         title={localizeUi("ui.chat.chatsettingsdrawer.longTermMemory")}
                         description={localizeUi("ui.chat.chatsettingsdrawer.enableLongTermMemoryForThisConversation")}
                       >
@@ -6513,37 +6620,20 @@ export function ChatSettingsDrawer({
               help={localizeUi("ui.chat.chatsettingsdrawer.controlAwarenessOfSiblingChatsOrLinkThisConversation")}
             >
               <div className="space-y-2">
-                <button
-                  onClick={() => {
-                    updateMeta.mutate({
-                      id: chat.id,
-                      crossChatAwareness: metadata.crossChatAwareness === false ? true : false,
-                    });
-                  }}
-                  aria-pressed={metadata.crossChatAwareness !== false}
+                <SettingsSwitch
+                  label={localizeUi("ui.chat.chatsettingsdrawer.crossChatAwareness")}
+                  description={localizeUi("ui.chat.chatsettingsdrawer.charactersKnowWhatHappensInTheirOtherChats")}
+                  checked={metadata.crossChatAwareness !== false}
+                  onChange={(crossChatAwareness) => updateMeta.mutate({ id: chat.id, crossChatAwareness })}
+                  labelPosition="start"
                   className={cn(
-                    "flex w-full items-center justify-between rounded-lg px-3 py-2.5 text-left transition-all",
+                    "justify-between rounded-md px-3 py-2.5 text-left",
                     metadata.crossChatAwareness !== false
                       ? "bg-[var(--primary)]/10 ring-1 ring-[var(--primary)]/30"
                       : "bg-[var(--secondary)] hover:bg-[var(--accent)]",
                   )}
-                >
-                  <div className="flex-1 min-w-0">
-                    <span className="text-xs font-medium">
-                      {localizeUi("ui.chat.chatsettingsdrawer.crossChatAwareness")}
-                    </span>
-                    <p className="text-[0.625rem] text-[var(--muted-foreground)]">
-                      {localizeUi("ui.chat.chatsettingsdrawer.charactersKnowWhatHappensInTheirOtherChats")}
-                    </p>
-                  </div>
-                  <SettingsSwitchTrack
-                    checked={metadata.crossChatAwareness !== false}
-                    className={cn(
-                      "mari-chat-option-switch",
-                      metadata.crossChatAwareness !== false && "mari-chat-option-switch--active",
-                    )}
-                  />
-                </button>
+                  labelClassName="text-xs font-medium"
+                />
                 {chat.connectedChatId ? (
                   (() => {
                     const linked = (allChats ?? []).find((c: Chat) => c.id === chat.connectedChatId);
@@ -6679,38 +6769,20 @@ export function ChatSettingsDrawer({
 
                 {renderNoodleTimelineContextToggle()}
 
-                <button
-                  type="button"
-                  onClick={() =>
-                    updateMeta.mutate({
-                      id: chat.id,
-                      roleplayDmCommandsEnabled: metadata.roleplayDmCommandsEnabled !== true,
-                    })
-                  }
-                  aria-pressed={metadata.roleplayDmCommandsEnabled === true}
+                <SettingsSwitch
+                  label={localizeUi("ui.chat.chatsettingsdrawer.allowCharacterDms")}
+                  description={localizeUi("ui.chat.chatsettingsdrawer.addsAShortHiddenCommandReminderSoCharactersCan")}
+                  checked={metadata.roleplayDmCommandsEnabled === true}
+                  onChange={(checked) => updateMeta.mutate({ id: chat.id, roleplayDmCommandsEnabled: checked })}
+                  labelPosition="start"
                   className={cn(
-                    "flex w-full items-center justify-between gap-3 rounded-lg px-3 py-2.5 text-left transition-all",
+                    "justify-between rounded-md px-3 py-2.5 text-left",
                     metadata.roleplayDmCommandsEnabled === true
                       ? "bg-[var(--primary)]/10 ring-1 ring-[var(--primary)]/30"
                       : "bg-[var(--secondary)] hover:bg-[var(--accent)]",
                   )}
-                >
-                  <div className="flex-1 min-w-0">
-                    <span className="text-[0.6875rem] font-medium">
-                      {localizeUi("ui.chat.chatsettingsdrawer.allowCharacterDms")}
-                    </span>
-                    <p className="text-[0.625rem] leading-relaxed text-[var(--muted-foreground)]">
-                      {localizeUi("ui.chat.chatsettingsdrawer.addsAShortHiddenCommandReminderSoCharactersCan")}
-                    </p>
-                  </div>
-                  <SettingsSwitchTrack
-                    checked={metadata.roleplayDmCommandsEnabled === true}
-                    className={cn(
-                      "mari-chat-option-switch",
-                      metadata.roleplayDmCommandsEnabled === true && "mari-chat-option-switch--active",
-                    )}
-                  />
-                </button>
+                  labelClassName="text-[0.6875rem] font-medium"
+                />
                 <DiscordMirrorControls
                   className="space-y-2"
                   webhookUrl={(metadata.discordWebhookUrl as string) ?? ""}
@@ -7026,7 +7098,7 @@ export function ChatSettingsDrawer({
                               key={agent.id}
                               label={
                                 <span className="flex min-w-0 items-center gap-2">
-                                  {renderRoleplayAgentMenuIcon(agent.id, "chip")}
+                                  <Sparkles size="0.75rem" className="shrink-0 text-[var(--primary)]" />
                                   <span className="min-w-0">
                                     <span className="block truncate text-[0.625rem] font-medium">{agent.name}</span>
                                     <span className="block truncate text-[0.5625rem] text-[var(--muted-foreground)]">
@@ -7183,27 +7255,15 @@ export function ChatSettingsDrawer({
                         onToggle={() => void toggleGameMusicDj()}
                       />
 
-                      <div className="grid grid-cols-3 gap-1 rounded-xl border border-[var(--border)] bg-[var(--background)]/65 p-1">
-                        {(["spotify", "youtube", "custom"] as const).map((provider) => {
-                          const active = musicPlayerSource === provider;
-                          return (
-                            <button
-                              key={provider}
-                              type="button"
-                              onClick={() => void changeMusicDjProvider(provider)}
-                              aria-pressed={active}
-                              className={cn(
-                                "rounded-md px-2 py-1.5 text-[0.625rem] font-semibold transition-colors",
-                                active
-                                  ? "bg-[var(--primary)]/18 text-[var(--foreground)] shadow-sm"
-                                  : "text-[var(--muted-foreground)] hover:bg-[var(--accent)] hover:text-[var(--foreground)]",
-                              )}
-                            >
-                              {getMusicProviderLabel(provider)}
-                            </button>
-                          );
-                        })}
-                      </div>
+                      <AgentSettingsSegmentedControl<MusicProvider>
+                        value={musicPlayerSource}
+                        columns={3}
+                        options={(["spotify", "youtube", "custom"] as const).map((provider) => ({
+                          id: provider,
+                          label: getMusicProviderLabel(provider),
+                        }))}
+                        onChange={(provider) => void changeMusicDjProvider(provider)}
+                      />
 
                       {gameMusicDjEnabled && musicPlayerSource === "spotify" && (
                         <div className="space-y-2">
@@ -7345,30 +7405,25 @@ export function ChatSettingsDrawer({
                               )}
                             </p>
                             <div className="flex w-full min-w-0 flex-col items-stretch gap-1.5 sm:w-auto sm:shrink-0 sm:flex-row sm:items-center">
-                              <button
-                                type="button"
+                              <AgentSettingsActionButton
                                 onClick={() => {
                                   onClose();
                                   useUIStore.getState().openAgentDetail("lorebook-keeper");
                                 }}
-                                className="inline-flex w-full items-center justify-center gap-1.5 rounded-lg bg-[var(--background)]/80 px-3 py-1.5 text-[0.6875rem] font-medium text-[var(--muted-foreground)] ring-1 ring-[var(--border)] transition-colors hover:bg-[var(--accent)] hover:text-[var(--foreground)] sm:w-auto"
+                                className="!h-8 !min-h-8 w-full whitespace-nowrap !py-0 sm:w-auto"
                               >
                                 <Settings2 size="0.75rem" />
                                 <span>{localizeUi("ui.chat.chatsettingsdrawer.openSetup")}</span>
-                              </button>
-                              <button
+                              </AgentSettingsActionButton>
+                              <AgentSettingsActionButton
                                 onClick={handleLorebookKeeperBackfill}
                                 disabled={agentProcessing}
-                                className={cn(
-                                  "inline-flex w-full items-center justify-center gap-1.5 rounded-lg px-3 py-1.5 text-[0.6875rem] font-medium transition-colors sm:w-auto",
-                                  agentProcessing
-                                    ? "cursor-not-allowed bg-[var(--muted)] text-[var(--muted-foreground)]"
-                                    : "bg-[var(--primary)]/10 text-[var(--primary)] hover:bg-[var(--primary)]/15",
-                                )}
+                                className="!h-8 !min-h-8 w-full whitespace-nowrap !py-0 sm:w-auto"
+                                variant="primary"
                               >
                                 <RefreshCw size="0.75rem" className={cn(agentProcessing && "animate-spin")} />
                                 <span>{localizeUi("ui.chat.chatsettingsdrawer.backfillUnprocessed")}</span>
-                              </button>
+                              </AgentSettingsActionButton>
                             </div>
                           </div>
                           <div className="grid gap-2 sm:grid-cols-2">
@@ -7443,17 +7498,16 @@ export function ChatSettingsDrawer({
                             <p className="text-[0.625rem] leading-snug text-[var(--muted-foreground)]">
                               {localizeUi("ui.chat.chatsettingsdrawer.thisAgentNeverEditsCardsDirectlyItProposesExact")}
                             </p>
-                            <button
-                              type="button"
+                            <AgentSettingsActionButton
                               onClick={() => {
                                 onClose();
                                 useUIStore.getState().openAgentDetail("card-evolution-auditor");
                               }}
-                              className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--primary)]/10 px-3 py-1.5 text-[0.6875rem] font-medium text-[var(--primary)] transition-colors hover:bg-[var(--primary)]/15"
+                              variant="primary"
                             >
                               <Settings2 size="0.75rem" />
                               <span>{localizeUi("ui.chat.chatsettingsdrawer.openAuditorSetup")}</span>
-                            </button>
+                            </AgentSettingsActionButton>
                           </div>
                         </AgentSettingsCard>
                       )}
@@ -7683,6 +7737,8 @@ export function ChatSettingsDrawer({
                         />
                       )}
 
+                      {standaloneRoleplayAgents.map(renderStandaloneRoleplayAgentSettingsCard)}
+
                       {metadata.enableAgents && !isGame && expressionActive && (
                         <AgentSettingsCard
                           id={getAgentSettingsMenuId(chat.id, "expression")}
@@ -7788,17 +7844,16 @@ export function ChatSettingsDrawer({
                                 "ui.chat.chatsettingsdrawer.promptModeControlsTheFictionalAudienceStyleUsedFor",
                               )}
                             </p>
-                            <button
-                              type="button"
+                            <AgentSettingsActionButton
                               onClick={() => {
                                 onClose();
                                 useUIStore.getState().openAgentDetail("echo-chamber");
                               }}
-                              className="inline-flex shrink-0 items-center justify-center gap-1.5 rounded-lg bg-[var(--background)]/80 px-3 py-1.5 text-[0.6875rem] font-medium text-[var(--muted-foreground)] ring-1 ring-[var(--border)] transition-colors hover:bg-[var(--accent)] hover:text-[var(--foreground)]"
+                              className="shrink-0"
                             >
                               <Settings2 size="0.75rem" />
                               <span>{localizeUi("ui.chat.chatsettingsdrawer.openSetup")}</span>
-                            </button>
+                            </AgentSettingsActionButton>
                           </div>
                         </AgentSettingsCard>
                       )}
@@ -7869,17 +7924,16 @@ export function ChatSettingsDrawer({
                                 "ui.chat.chatsettingsdrawer.promptModeControlsHowIllustratorWritesImagePromptsFor",
                               )}
                             </p>
-                            <button
-                              type="button"
+                            <AgentSettingsActionButton
                               onClick={() => {
                                 onClose();
                                 useUIStore.getState().openAgentDetail("illustrator");
                               }}
-                              className="inline-flex shrink-0 items-center justify-center gap-1.5 rounded-lg bg-[var(--background)]/80 px-3 py-1.5 text-[0.6875rem] font-medium text-[var(--muted-foreground)] ring-1 ring-[var(--border)] transition-colors hover:bg-[var(--accent)] hover:text-[var(--foreground)]"
+                              className="shrink-0"
                             >
                               <Settings2 size="0.75rem" />
                               <span>{localizeUi("ui.chat.chatsettingsdrawer.openSetup")}</span>
-                            </button>
+                            </AgentSettingsActionButton>
                           </div>
                           {illustratorInstalled && (
                             <AgentSettingsSubsection
@@ -7946,27 +8000,15 @@ export function ChatSettingsDrawer({
                             {getMusicProviderLabel(musicPlayerSource)}.
                           </p>
 
-                          <div className="grid grid-cols-3 gap-1 rounded-xl border border-[var(--border)] bg-[var(--background)]/65 p-1">
-                            {(["spotify", "youtube", "custom"] as const).map((provider) => {
-                              const active = musicPlayerSource === provider;
-                              return (
-                                <button
-                                  key={provider}
-                                  type="button"
-                                  onClick={() => void changeMusicDjProvider(provider)}
-                                  aria-pressed={active}
-                                  className={cn(
-                                    "rounded-md px-2 py-1.5 text-[0.625rem] font-semibold transition-colors",
-                                    active
-                                      ? "bg-[var(--primary)]/18 text-[var(--foreground)] shadow-sm"
-                                      : "text-[var(--muted-foreground)] hover:bg-[var(--accent)] hover:text-[var(--foreground)]",
-                                  )}
-                                >
-                                  {getMusicProviderLabel(provider)}
-                                </button>
-                              );
-                            })}
-                          </div>
+                          <AgentSettingsSegmentedControl<MusicProvider>
+                            value={musicPlayerSource}
+                            columns={3}
+                            options={(["spotify", "youtube", "custom"] as const).map((provider) => ({
+                              id: provider,
+                              label: getMusicProviderLabel(provider),
+                            }))}
+                            onChange={(provider) => void changeMusicDjProvider(provider)}
+                          />
 
                           {musicPlayerSource === "spotify" && (
                             <>
@@ -8236,27 +8278,19 @@ export function ChatSettingsDrawer({
                                     </button>
                                   )}
                               </span>
-                              <textarea
+                              <MacroTextarea
                                 value={campaignArtStyleDraft}
-                                onChange={(event) => setCampaignArtStyleDraft(event.target.value)}
-                                onBlur={() => {
-                                  const nextArtStyle = campaignArtStyleDraft.trim();
-                                  if (nextArtStyle === campaignArtStyle) return;
-                                  updateMeta.mutate({
-                                    id: chat.id,
-                                    gameSetupConfig: {
-                                      ...gameSetupConfig,
-                                      artStylePrompt: nextArtStyle,
-                                      generatedArtStylePrompt: generatedCampaignArtStyle || campaignArtStyle,
-                                    },
-                                  });
-                                }}
+                                onChange={setCampaignArtStyleDraft}
+                                onBlur={commitCampaignArtStyle}
+                                onExpandedClose={commitCampaignArtStyle}
+                                title={localizeUi("ui.chat.chatsettingsdrawer.campaignArtStyle")}
+                                ariaLabel={localizeUi("ui.chat.chatsettingsdrawer.campaignArtStyle")}
                                 placeholder={localizeUi(
                                   "ui.chat.chatsettingsdrawer.leaveBlankToUseOnlyTheSelectedImageStyle",
                                 )}
                                 rows={3}
                                 maxLength={500}
-                                className="min-h-[4.75rem] w-full resize-y rounded-lg border border-[var(--border)] bg-[var(--background)] px-2.5 py-2 text-xs leading-relaxed text-[var(--foreground)] outline-none transition-colors placeholder:text-[var(--muted-foreground)]/40 focus:border-[var(--primary)]/50"
+                                className="mari-chrome-field min-h-[4.75rem] w-full !rounded-md px-2.5 py-2 pr-8 text-xs leading-relaxed"
                               />
                               <span className="text-[0.5625rem] leading-snug text-[var(--muted-foreground)]">
                                 {localizeUi("ui.chat.chatsettingsdrawer.generatedDuringGameSetupEditOrClearItHere")}
@@ -8267,24 +8301,19 @@ export function ChatSettingsDrawer({
                             <span className="text-[0.625rem] font-medium text-[var(--muted-foreground)]">
                               {localizeUi("ui.chat.chatsettingsdrawer.sceneImageInstructions")}
                             </span>
-                            <textarea
+                            <MacroTextarea
                               value={gameImagePromptInstructionsDraft}
-                              onChange={(e) => setGameImagePromptInstructionsDraft(e.target.value)}
-                              onBlur={() => {
-                                const stored = (metadata.gameImagePromptInstructions as string) ?? "";
-                                if (gameImagePromptInstructionsDraft !== stored) {
-                                  updateMeta.mutate({
-                                    id: chat.id,
-                                    gameImagePromptInstructions: gameImagePromptInstructionsDraft.trim() || null,
-                                  });
-                                }
-                              }}
+                              onChange={setGameImagePromptInstructionsDraft}
+                              onBlur={commitGameImagePromptInstructions}
+                              onExpandedClose={commitGameImagePromptInstructions}
+                              title={localizeUi("ui.chat.chatsettingsdrawer.sceneImageInstructions")}
+                              ariaLabel={localizeUi("ui.chat.chatsettingsdrawer.sceneImageInstructions")}
                               placeholder={localizeUi(
                                 "ui.chat.chatsettingsdrawer.eGDottoreSMaskCompletelyCoversHisEyes",
                               )}
                               rows={3}
                               maxLength={1200}
-                              className="min-h-[4.75rem] w-full resize-y rounded-lg border border-[var(--border)] bg-[var(--background)] px-2.5 py-2 text-xs leading-relaxed text-[var(--foreground)] outline-none transition-colors placeholder:text-[var(--muted-foreground)]/40 focus:border-[var(--primary)]/50"
+                              className="mari-chrome-field min-h-[4.75rem] w-full !rounded-md px-2.5 py-2 pr-8 text-xs leading-relaxed"
                             />
                           </label>
                           <AgentSettingsToggle
@@ -8393,14 +8422,6 @@ export function ChatSettingsDrawer({
                           </p>
                         </AgentSettingsSubsection>
                       )}
-                      <Suspense fallback={null}>
-                        <StoryboardChatSettingsPanel
-                          chatId={chat.id}
-                          metadata={metadata as Record<string, unknown>}
-                          onClose={onClose}
-                          ownerMode="game"
-                        />
-                      </Suspense>
                     </AgentSettingsCard>
                   )}
 
@@ -8414,7 +8435,7 @@ export function ChatSettingsDrawer({
                               {gameAgentPool.map((agent) => {
                                 const active = activeAgentIds.includes(agent.id);
                                 const knowledgeAgentType = isKnowledgeAgentType(agent.id) ? agent.id : null;
-                                if (agent.id === "hierarchical-maps" && mapsPackage) {
+                                if (active && agent.id === "hierarchical-maps" && mapsPackage) {
                                   return (
                                     <div key={agent.id} data-chat-agent-entry={agent.id} className="space-y-1.5">
                                       <AgentSettingsCard
@@ -8431,17 +8452,7 @@ export function ChatSettingsDrawer({
                                             chatMode,
                                             debugMode,
                                             enabledForChat: mapsPackageEnabledForChat,
-                                            onEnabledForChatChange: async (enabled: boolean) => {
-                                              const current = readLatestActiveAgentIds();
-                                              const nextActiveAgentIds = enabled
-                                                ? Array.from(new Set([...current, mapsPackage.id]))
-                                                : current.filter((id) => id !== mapsPackage.id);
-                                              await updateMeta.mutateAsync({
-                                                id: chat.id,
-                                                ...(enabled ? { enableAgents: true } : {}),
-                                                activeAgentIds: nextActiveAgentIds,
-                                              });
-                                            },
+                                            onEnabledForChatChange: setMapsEnabledForChat,
                                             confirmAction: showConfirmDialog,
                                             onDirtyChange: setEditorDirty,
                                             onOpenLorebook: openLorebookFromSettings,
@@ -8453,13 +8464,13 @@ export function ChatSettingsDrawer({
                                     </div>
                                   );
                                 }
-                                if (agent.id === "long-term-memory" && ltmPackage) {
+                                if (active && agent.id === "long-term-memory" && ltmPackage) {
                                   return (
                                     <div key={agent.id} data-chat-agent-entry={agent.id} className="space-y-1.5">
                                       <AgentSettingsCard
-                                        icon={<Brain size="0.75rem" className="mt-0.5 text-[var(--primary)]" />}
+                                        icon={<Archive size="0.75rem" className="mt-0.5 text-[var(--primary)]" />}
                                         title={agent.name}
-                                        description={agent.description}
+                                        description={getActiveAgentMenuDescription(agent.description)}
                                       >
                                         <CapabilityElement
                                           packageId={ltmPackage.id}
@@ -8492,12 +8503,35 @@ export function ChatSettingsDrawer({
                                     </div>
                                   );
                                 }
+                                if (active && agent.id === STORYBOARD_AGENT_ID) {
+                                  return (
+                                    <div key={agent.id} data-chat-agent-entry={agent.id} className="space-y-1.5">
+                                      <AgentSettingsCard
+                                        icon={renderRoleplayAgentMenuIcon(agent.id)}
+                                        title={agent.name}
+                                        description={getActiveAgentMenuDescription(agent.description)}
+                                      >
+                                        <Suspense fallback={null}>
+                                          <StoryboardChatSettingsPanel
+                                            chatId={chat.id}
+                                            metadata={metadata as Record<string, unknown>}
+                                            onClose={onClose}
+                                            ownerMode="game"
+                                          />
+                                        </Suspense>
+                                      </AgentSettingsCard>
+                                    </div>
+                                  );
+                                }
                                 return (
                                   <div key={agent.id} data-chat-agent-entry={agent.id} className="space-y-1.5">
-                                    <button
-                                      onClick={() => {
+                                    <SettingsSwitch
+                                      label={agent.name}
+                                      description={getActiveAgentMenuDescription(agent.description) || undefined}
+                                      checked={active}
+                                      onChange={(nextActive) => {
                                         const latestActiveAgentIds = readLatestActiveAgentIds();
-                                        if (active) {
+                                        if (!nextActive) {
                                           updateMeta.mutate({
                                             id: chat.id,
                                             activeAgentIds: latestActiveAgentIds.filter((id) => id !== agent.id),
@@ -8510,35 +8544,20 @@ export function ChatSettingsDrawer({
                                           });
                                         }
                                       }}
-                                      aria-pressed={active}
+                                      labelPosition="start"
                                       className={cn(
-                                        "flex w-full items-center justify-between rounded-lg px-3 py-2.5 text-left transition-all",
+                                        "justify-between rounded-md px-3 py-2.5 text-left",
                                         active
                                           ? "bg-[var(--primary)]/10 ring-1 ring-[var(--primary)]/30"
                                           : "bg-[var(--secondary)] hover:bg-[var(--accent)]",
                                       )}
-                                    >
-                                      <div className="min-w-0 flex-1">
-                                        <span className="block truncate text-xs font-medium">{agent.name}</span>
-                                        {agent.description ? (
-                                          <span className="block truncate text-[0.625rem] text-[var(--muted-foreground)]">
-                                            {agent.description}
-                                          </span>
-                                        ) : null}
-                                      </div>
-                                      <SettingsSwitchTrack
-                                        checked={active}
-                                        className={cn(
-                                          "mari-chat-option-switch",
-                                          active && "mari-chat-option-switch--active",
-                                        )}
-                                      />
-                                    </button>
+                                      labelClassName="min-w-0 text-xs font-medium [&>span>label]:block [&>span>label]:truncate"
+                                    />
                                     {active && knowledgeAgentType && (
                                       <KnowledgeAgentSettingsCard
                                         agentType={knowledgeAgentType}
                                         title={agent.name}
-                                        description={agent.description}
+                                        description={getActiveAgentMenuDescription(agent.description)}
                                         lorebooks={(lorebooks ?? []) as Lorebook[]}
                                         settings={getKnowledgeAgentSourceSettings(knowledgeAgentType)}
                                         onChange={(patch) =>
@@ -8563,7 +8582,7 @@ export function ChatSettingsDrawer({
                                       <AgentSettingsCard
                                         icon={<Paintbrush size="0.75rem" className="mt-0.5 text-[var(--primary)]" />}
                                         title={agent.name}
-                                        description={agent.description}
+                                        description={getActiveAgentMenuDescription(agent.description)}
                                       >
                                         <AgentPromptTemplateSelect
                                           options={getPromptOptionsForAgent(agent.id)}
@@ -8616,8 +8635,8 @@ export function ChatSettingsDrawer({
                             className={cn(
                               "flex items-center justify-between gap-2 rounded-lg px-3 py-2 text-[0.6875rem] ring-1",
                               agentLoadCost.cost.level === "high"
-                                ? "bg-amber-400/10 text-amber-400/90 ring-amber-400/30"
-                                : "bg-[var(--secondary)]/60 text-[var(--muted-foreground)] ring-[var(--border)]",
+                                ? "bg-[var(--primary)]/10 text-[var(--primary)] ring-[var(--primary)]/30"
+                                : "bg-[var(--secondary)]/60 text-[var(--primary)] ring-[var(--border)]",
                             )}
                             title={localizeUi(
                               "ui.chat.chatsettingsdrawer.approximateEachCallAlsoCarriesChatContextRecentMessages",
@@ -8674,7 +8693,10 @@ export function ChatSettingsDrawer({
                           ).map((cat) => {
                             const catAgents = availableAgents.filter((a) => a.category === cat.key);
                             const activeInCat = catAgents
-                              .filter((a) => activeAgentIds.includes(a.id))
+                              .filter(
+                                (agent) =>
+                                  activeAgentIds.includes(agent.id) && !standaloneRoleplayAgentIds.has(agent.id),
+                              )
                               .sort(
                                 (a, b) => getRoleplayAgentSettingsOrder(a.id) - getRoleplayAgentSettingsOrder(b.id),
                               );
@@ -8688,7 +8710,9 @@ export function ChatSettingsDrawer({
                                 description={cat.description}
                                 count={activeInCat.length}
                                 openRequest={catAgents.some(
-                                  (agent) => getAgentSettingsMenuId(chat.id, agent.id) === pendingAgentMenuTargetId,
+                                  (agent) =>
+                                    !standaloneRoleplayAgentIds.has(agent.id) &&
+                                    getAgentSettingsMenuId(chat.id, agent.id) === pendingAgentMenuTargetId,
                                 )}
                               >
                                 {/* Active agents in this category */}
@@ -8696,25 +8720,12 @@ export function ChatSettingsDrawer({
                                   <div className="flex flex-col gap-1 mb-1.5">
                                     {activeInCat.map((agent) => {
                                       const tokenEst = agentLoadCost.tokensByType.get(agent.id);
+                                      const hasSettingsTarget = chatSettingsPackageByAgentId.has(agent.id);
                                       return (
                                         <div
                                           key={agent.id}
-                                          id={
-                                            agent.id === "hierarchical-maps" ||
-                                            agent.id === "long-term-memory" ||
-                                            agent.id === "beholder" ||
-                                            agent.id === STORYBOARD_AGENT_ID
-                                              ? getAgentSettingsMenuId(chat.id, agent.id)
-                                              : undefined
-                                          }
-                                          tabIndex={
-                                            agent.id === "hierarchical-maps" ||
-                                            agent.id === "long-term-memory" ||
-                                            agent.id === "beholder" ||
-                                            agent.id === STORYBOARD_AGENT_ID
-                                              ? -1
-                                              : undefined
-                                          }
+                                          id={hasSettingsTarget ? getAgentSettingsMenuId(chat.id, agent.id) : undefined}
+                                          tabIndex={hasSettingsTarget ? -1 : undefined}
                                           data-chat-agent-entry={agent.id}
                                           className="scroll-mt-3 rounded-lg bg-[var(--primary)]/10 px-3 py-2 ring-1 ring-[var(--primary)]/30 focus:outline-none focus:ring-1 focus:ring-[var(--primary)]/60"
                                         >
@@ -8767,86 +8778,7 @@ export function ChatSettingsDrawer({
                                               }
                                             />
                                           )}
-                                          {agent.id === "hierarchical-maps" && mapsPackage && (
-                                            <CapabilityElement
-                                              packageId={mapsPackage.id}
-                                              view="settings"
-                                              capabilityProps={{
-                                                chatId: chat.id,
-                                                chatName: chat.name,
-                                                chatMode,
-                                                debugMode,
-                                                enabledForChat: mapsPackageEnabledForChat,
-                                                onEnabledForChatChange: async (enabled: boolean) => {
-                                                  const current = readLatestActiveAgentIds();
-                                                  const nextActiveAgentIds = enabled
-                                                    ? Array.from(new Set([...current, mapsPackage.id]))
-                                                    : current.filter((id) => id !== mapsPackage.id);
-                                                  await updateMeta.mutateAsync({
-                                                    id: chat.id,
-                                                    ...(enabled ? { enableAgents: true } : {}),
-                                                    activeAgentIds: nextActiveAgentIds,
-                                                  });
-                                                },
-                                                confirmAction: showConfirmDialog,
-                                                onDirtyChange: setEditorDirty,
-                                                onOpenLorebook: openLorebookFromSettings,
-                                                onLorebooksChanged: refreshLorebooks,
-                                              }}
-                                              className="mt-2 block overflow-hidden rounded-lg"
-                                            />
-                                          )}
-                                          {agent.id === "long-term-memory" && ltmPackage && (
-                                            <CapabilityElement
-                                              packageId={ltmPackage.id}
-                                              view="settings"
-                                              capabilityProps={{
-                                                chatId: chat.id,
-                                                enabledForChat:
-                                                  metadata.enableAgents === true &&
-                                                  activeAgentIds.includes(ltmPackage.id),
-                                                chatSettings: {
-                                                  longTermMemoryRecallStyle: metadata.longTermMemoryRecallStyle,
-                                                  longTermMemoryBudgetTokens: metadata.longTermMemoryBudgetTokens,
-                                                  longTermMemoryMaxChunks: metadata.longTermMemoryMaxChunks,
-                                                },
-                                                onEnabledForChatChange: setLtmEnabledForChat,
-                                                onChatSettingsChange: async (patch: Record<string, unknown>) => {
-                                                  await updateMeta.mutateAsync({ id: chat.id, ...patch });
-                                                },
-                                                onOpenAgentSettings: () => {
-                                                  void requestClose().then((closed) => {
-                                                    if (closed)
-                                                      useUIStore.getState().openAgentDetail("long-term-memory");
-                                                  });
-                                                },
-                                                onDirtyChange: setEditorDirty,
-                                              }}
-                                              className="mt-2 block overflow-hidden rounded-lg"
-                                            />
-                                          )}
-                                          {agent.id === STORYBOARD_AGENT_ID && (
-                                            <Suspense fallback={null}>
-                                              <StoryboardChatSettingsPanel
-                                                chatId={chat.id}
-                                                metadata={metadata as Record<string, unknown>}
-                                                onClose={onClose}
-                                                ownerMode="roleplay"
-                                              />
-                                            </Suspense>
-                                          )}
-                                          {agent.id === "beholder" && (
-                                            <Suspense fallback={null}>
-                                              <BeholderChatSettingsPanel
-                                                chatId={chat.id}
-                                                onOpenAgentSettings={() => {
-                                                  void requestClose().then((closed) => {
-                                                    if (closed) useUIStore.getState().openAgentDetail("beholder");
-                                                  });
-                                                }}
-                                              />
-                                            </Suspense>
-                                          )}
+                                          {renderDownloadedAgentChatSettings(agent)}
                                         </div>
                                       );
                                     })}
@@ -8908,19 +8840,18 @@ export function ChatSettingsDrawer({
                   disabled={updateGameWidgets.isPending}
                 />
                 <div className="flex flex-wrap items-center justify-end gap-2">
-                  <button
+                  <AgentSettingsActionButton
                     type="button"
                     onClick={() => setGameWidgetDrafts(gameWidgetSource)}
                     disabled={!gameWidgetsChanged || updateGameWidgets.isPending}
-                    className="rounded-lg border border-[var(--border)] px-3 py-1.5 text-xs font-medium text-[var(--muted-foreground)] transition-colors hover:bg-[var(--accent)] hover:text-[var(--foreground)] disabled:cursor-not-allowed disabled:opacity-50"
                   >
                     {localizeUi("ui.characters.charactercliptrimmodal.reset")}
-                  </button>
-                  <button
+                  </AgentSettingsActionButton>
+                  <AgentSettingsActionButton
                     type="button"
+                    variant="primary"
                     onClick={() => void saveGameWidgets()}
                     disabled={!gameWidgetsChanged || updateGameWidgets.isPending}
-                    className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--primary)] px-3 py-1.5 text-xs font-medium text-[var(--primary-foreground)] transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-50"
                   >
                     {updateGameWidgets.isPending && <Loader2 size="0.75rem" className="animate-spin" />}
                     <span>
@@ -8928,7 +8859,7 @@ export function ChatSettingsDrawer({
                         ? localizeUi("ui.noodle.stageprofileform.saving")
                         : localizeUi("ui.chat.chatsettingsdrawer.saveWidgets")}
                     </span>
-                  </button>
+                  </AgentSettingsActionButton>
                 </div>
                 <GameWidgetFileControls
                   widgets={gameWidgetDrafts}
@@ -9014,7 +8945,7 @@ export function ChatSettingsDrawer({
                           summaryConnectionId: event.target.value || null,
                         })
                       }
-                      className="w-full rounded-lg bg-[var(--secondary)] px-3 py-2 text-xs outline-none ring-1 ring-transparent transition-shadow focus:ring-[var(--primary)]/40"
+                      className="mari-chrome-field w-full !rounded-md px-3 py-2 text-xs"
                       aria-label={localizeUi("ui.chat.summarypopover.summaryConnection_febe5c4")}
                     >
                       <option value="">{localizeUi("chat.summary.connection.agentDefaultFallback")}</option>
@@ -9055,7 +8986,7 @@ export function ChatSettingsDrawer({
                         })
                       }
                       ariaLabel={localizeUi("ui.chat.summarypopover.summaryMaximumOutputSize")}
-                      className="w-full rounded-lg bg-[var(--secondary)] px-3 py-2 text-xs outline-none ring-1 ring-transparent transition-shadow focus:ring-[var(--primary)]/40"
+                      className="mari-chrome-field w-full !rounded-md px-3 py-2 text-xs"
                     />
                   </div>
                 </div>
@@ -9071,7 +9002,7 @@ export function ChatSettingsDrawer({
                       setRolloverTouchedThisSession(true);
                       updateMeta.mutate({ id: chat.id, dayRolloverHour: Number(e.target.value) });
                     }}
-                    className="w-full rounded-lg bg-[var(--secondary)] px-3 py-2 text-xs outline-none ring-1 ring-transparent transition-shadow focus:ring-[var(--primary)]/40"
+                    className="mari-chrome-field w-full !rounded-md px-3 py-2 text-xs"
                   >
                     {Array.from({ length: 12 }, (_, h) => {
                       const label = h === 0 ? "12 AM (midnight)" : `${h} AM`;
@@ -9116,7 +9047,7 @@ export function ChatSettingsDrawer({
                       })
                     }
                     ariaLabel="Recent message tail"
-                    className="w-full rounded-lg bg-[var(--secondary)] px-3 py-2 text-xs outline-none ring-1 ring-transparent transition-shadow focus:ring-[var(--primary)]/40"
+                    className="mari-chrome-field w-full !rounded-md px-3 py-2 text-xs"
                   />
                   <p className="text-[0.625rem] text-[var(--muted-foreground)]">
                     {localizeUi("ui.chat.chatsettingsdrawer.howManyRecentMessagesToKeepWordForWord")}{" "}

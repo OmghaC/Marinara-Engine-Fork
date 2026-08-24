@@ -9,7 +9,6 @@ import { createPortal } from "react-dom";
 import {
   MapPin,
   Users,
-  Package,
   Backpack,
   Scroll,
   Sparkles,
@@ -33,6 +32,11 @@ import { discardPendingGameStatePatch, useGameStatePatcher } from "../../hooks/u
 import { useUIStore } from "../../stores/ui.store";
 import { useReducedAmbientEffects } from "../../hooks/use-reduced-ambient-effects";
 import {
+  partitionTrackerCapabilityPackages,
+  useInstalledCapabilityPackages,
+} from "../../hooks/use-capability-packages";
+import { CapabilityElement } from "../capabilities/CapabilityElement";
+import {
   classifyWorldWeather,
   getLocationPinColor,
   getTemperatureGaugeDisplay,
@@ -53,7 +57,6 @@ import type {
   GameState,
   PresentCharacter,
   CharacterStat,
-  InventoryItem,
   InventoryTrackerGroup,
   InventoryTrackerRow,
   QuestProgress,
@@ -63,17 +66,14 @@ import type {
   TrackerHiddenFields,
 } from "@marinara-engine/shared";
 import {
-  inventoryItemTrackerLockPrefix,
   normalizeTrackerFieldLocksForState,
   normalizeTrackerHiddenFields,
-  removeTrackerFieldLockPrefix,
   toggleTrackerFieldLock,
 } from "@marinara-engine/shared";
 import type { TrackerTemperatureUnit } from "../../stores/ui.store";
 import { useTranslation as useUiTranslation } from "react-i18next";
 
 const ACTIONS_DROPDOWN_WIDTH_PX = 288;
-const EMPTY_INVENTORY: InventoryItem[] = [];
 const EMPTY_AGENT_TYPE_SET = new Set<string>();
 
 interface RoleplayHUDProps {
@@ -102,9 +102,6 @@ const PersonaStatsPanel = lazy(async () =>
 );
 const CharactersPanel = lazy(async () =>
   import("./RoleplayHUDPanels").then((module) => ({ default: module.CharactersPanel })),
-);
-const InventoryPanel = lazy(async () =>
-  import("./RoleplayHUDPanels").then((module) => ({ default: module.InventoryPanel })),
 );
 const RoleplayInventoryTrackerPanel = lazy(async () =>
   import("./RoleplayHUDPanels").then((module) => ({ default: module.RoleplayInventoryTrackerPanel })),
@@ -138,6 +135,19 @@ export function RoleplayHUD({
 
   const { data: agentConfigs } = useAgentConfigs();
   const enabledAgentTypes = enabledAgentTypesProp ?? EMPTY_AGENT_TYPE_SET;
+  const { data: installedCapabilities = [] } = useInstalledCapabilityPackages();
+  const roleplayTrackerPackages = installedCapabilities.filter(
+    (item) =>
+      item.status === "active" &&
+      enabledAgentTypes.has(item.id) &&
+      Boolean(item.manifest.entrypoints.client) &&
+      item.manifest.contributions?.slots?.includes("roleplay-tracker"),
+  );
+  const {
+    memoryNag: memoryNagTrackerPackages,
+    beholder: beholderTrackerPackages,
+    other: otherRoleplayTrackerPackages,
+  } = partitionTrackerCapabilityPackages(roleplayTrackerPackages);
 
   const thoughtBubbles = useAgentStore((s) => s.thoughtBubbles);
   const isAgentProcessing = useAgentStore((s) => s.processingChatIds.includes(chatId));
@@ -230,10 +240,10 @@ export function RoleplayHUD({
     }
     resetAgentStore();
   }, [chatId, injectionSourceMessages, resetAgentStore, setGameState, updateMessageExtra]);
-  const stopAgents = useCallback(
-    () => api.post("/generate/abort", { chatId, agentsOnly: true }).then(() => undefined),
-    [chatId],
-  );
+  const stopAgents = useCallback(async () => {
+    const result = await api.post<{ aborted: boolean }>("/generate/abort", { chatId, agentsOnly: true });
+    if (!result.aborted) throw new Error("No active agent run was found");
+  }, [chatId]);
 
   const date = gameState?.date ?? null;
   const time = gameState?.time ?? null;
@@ -245,7 +255,6 @@ export function RoleplayHUD({
   const personaStatBars = gameState?.personaStats ?? [];
   const playerStats = gameState?.playerStats ?? null;
   const personaStatus = playerStats?.status ?? "";
-  const inventory = playerStats?.inventory ?? EMPTY_INVENTORY;
   const activeQuests = playerStats?.activeQuests ?? [];
   const customTrackerFields = playerStats?.customTrackerFields ?? [];
   const inventoryTrackerCurrencies = playerStats?.inventoryTrackerCurrencies ?? [];
@@ -268,19 +277,6 @@ export function RoleplayHUD({
     },
     [chatId, hiddenTrackerFields, patchField],
   );
-  const updateInventoryItems = useCallback(
-    (items: InventoryItem[]) => patchPlayerStats("inventory", items),
-    [patchPlayerStats],
-  );
-  const removeInventoryItem = useCallback(
-    (index: number) => {
-      updateInventoryItems(inventory.filter((_, itemIndex) => itemIndex !== index));
-      updateFieldLocks((locks) =>
-        removeTrackerFieldLockPrefix(locks, inventoryItemTrackerLockPrefix(inventory[index]!, index)),
-      );
-    },
-    [inventory, updateFieldLocks, updateInventoryItems],
-  );
   const toggleFieldLock = useCallback(
     (key: string) => {
       updateFieldLocks((locks) => toggleTrackerFieldLock(locks, key));
@@ -294,6 +290,8 @@ export function RoleplayHUD({
     enabledAgentTypes.has("quest") ||
     enabledAgentTypes.has("custom-tracker");
   const hasInventoryTracker = enabledAgentTypes.has("inventory-tracker");
+  const hasMobilePlayerTrackerSections =
+    hasPlayerTrackerSections || hasInventoryTracker || memoryNagTrackerPackages.length > 0;
 
   // If mobileCompact, widgets are even narrower and action buttons are not cut off
 
@@ -311,6 +309,15 @@ export function RoleplayHUD({
         {trackerPanelEnabled && !trackerPanelOpen && (
           <TrackerPanelToggleButton onToggle={() => toggleTrackerPanel(chatId)} />
         )}
+
+        {beholderTrackerPackages.map((item) => (
+          <RoleplayTrackerCapability
+            key={`${item.id}-beholder-launcher`}
+            packageId={item.id}
+            chatId={chatId}
+            compact={mobileCompact}
+          />
+        ))}
 
         {/* Actions (Agents + Clear) */}
         <ActionsGroup
@@ -363,11 +370,14 @@ export function RoleplayHUD({
               />
             )}
 
-            {hasPlayerTrackerSections && (
+            {hasMobilePlayerTrackerSections && (
               <CombinedPlayerWidget
                 showPersona={hasPersonaStatsTracker}
                 showCharacters={enabledAgentTypes.has("character-tracker")}
                 showQuests={enabledAgentTypes.has("quest")}
+                showInventory={hasInventoryTracker}
+                memoryNagPackageIds={memoryNagTrackerPackages.map((item) => item.id)}
+                chatId={chatId}
                 showCustomTracker={enabledAgentTypes.has("custom-tracker")}
                 personaStats={personaStatBars}
                 onUpdatePersonaStats={(bars) => patchField("personaStats", bars)}
@@ -375,11 +385,14 @@ export function RoleplayHUD({
                 onUpdatePersonaStatus={(status) => patchPlayerStats("status", status)}
                 characters={presentCharacters}
                 onUpdateCharacters={(chars) => patchField("presentCharacters", chars)}
-                inventory={inventory}
-                onUpdateInventory={updateInventoryItems}
-                onRemoveInventoryItem={removeInventoryItem}
                 quests={activeQuests}
                 onUpdateQuests={(q) => patchPlayerStats("activeQuests", q)}
+                inventoryCurrencies={inventoryTrackerCurrencies}
+                inventoryEquipped={inventoryTrackerEquipped}
+                inventory={inventoryTrackerInventory}
+                onUpdateInventoryCurrencies={(rows) => editInventoryTracker("currencies", rows)}
+                onUpdateInventoryEquipped={(rows) => editInventoryTracker("equipped", rows)}
+                onUpdateInventory={(rows) => editInventoryTracker("inventory", rows)}
                 customTrackerFields={customTrackerFields}
                 onUpdateCustomTracker={(fields) => patchPlayerStats("customTrackerFields", fields)}
                 onRerunSingleTracker={onRerunSingleTracker}
@@ -387,18 +400,14 @@ export function RoleplayHUD({
               />
             )}
 
-            {hasInventoryTracker && (
-              <InventoryTrackerWidget
-                currencies={inventoryTrackerCurrencies}
-                equipped={inventoryTrackerEquipped}
-                inventory={inventoryTrackerInventory}
-                onUpdateCurrencies={(rows) => editInventoryTracker("currencies", rows)}
-                onUpdateEquipped={(rows) => editInventoryTracker("equipped", rows)}
-                onUpdateInventory={(rows) => editInventoryTracker("inventory", rows)}
-                onRerunSingleTracker={onRerunSingleTracker}
-                isTrackerRetryBusy={isTrackerBusy}
+            {otherRoleplayTrackerPackages.map((item) => (
+              <RoleplayTrackerCapability
+                key={`${item.id}-roleplay-tracker-mobile`}
+                packageId={item.id}
+                chatId={chatId}
+                compact
               />
-            )}
+            ))}
 
             {/* Manual tracker trigger button (mobile) */}
             {manualTrackers && onRetriggerTrackers && (
@@ -464,23 +473,10 @@ export function RoleplayHUD({
               />
             )}
 
-            {hasPersonaStatsTracker && (
-              <InventoryWidget items={inventory} onUpdate={updateInventoryItems} onRemoveItem={removeInventoryItem} />
-            )}
-
             {enabledAgentTypes.has("quest") && (
               <QuestsWidget
                 quests={activeQuests}
                 onUpdate={(q) => patchPlayerStats("activeQuests", q)}
-                onRerunSingleTracker={onRerunSingleTracker}
-                isTrackerRetryBusy={isTrackerBusy}
-              />
-            )}
-
-            {enabledAgentTypes.has("custom-tracker") && (
-              <CustomTrackerWidget
-                fields={customTrackerFields}
-                onUpdate={(fields) => patchPlayerStats("customTrackerFields", fields)}
                 onRerunSingleTracker={onRerunSingleTracker}
                 isTrackerRetryBusy={isTrackerBusy}
               />
@@ -498,6 +494,23 @@ export function RoleplayHUD({
                 isTrackerRetryBusy={isTrackerBusy}
               />
             )}
+
+            {memoryNagTrackerPackages.map((item) => (
+              <RoleplayTrackerCapability key={`${item.id}-roleplay-tracker`} packageId={item.id} chatId={chatId} />
+            ))}
+
+            {enabledAgentTypes.has("custom-tracker") && (
+              <CustomTrackerWidget
+                fields={customTrackerFields}
+                onUpdate={(fields) => patchPlayerStats("customTrackerFields", fields)}
+                onRerunSingleTracker={onRerunSingleTracker}
+                isTrackerRetryBusy={isTrackerBusy}
+              />
+            )}
+
+            {otherRoleplayTrackerPackages.map((item) => (
+              <RoleplayTrackerCapability key={`${item.id}-roleplay-tracker`} packageId={item.id} chatId={chatId} />
+            ))}
 
             {/* Manual tracker trigger button (desktop) */}
             {manualTrackers && onRetriggerTrackers && (
@@ -532,6 +545,33 @@ export function RoleplayHUD({
 const HUD_ICON_BUTTON = getChatToolbarButtonClass({ compact: true });
 const MOBILE_HUD_BTN = cn(HUD_ICON_BUTTON, CHAT_TOOLBAR_MOBILE_OVERFLOW_HEIGHT_CLASS, "cursor-pointer select-none");
 
+function RoleplayTrackerCapability({
+  packageId,
+  chatId,
+  compact = false,
+}: {
+  packageId: string;
+  chatId: string;
+  compact?: boolean;
+}) {
+  return (
+    <CapabilityElement
+      packageId={packageId}
+      view="toolbar"
+      capabilityProps={{
+        chatId,
+        chatMode: "roleplay",
+        mobileCompact: compact,
+        toolbarButtonClass: getChatToolbarButtonClass({
+          compact,
+          className: compact ? CHAT_TOOLBAR_MOBILE_OVERFLOW_HEIGHT_CLASS : undefined,
+        }),
+      }}
+      className="contents"
+    />
+  );
+}
+
 function DeferredHUDPanelFallback({ label }: { label: string }) {
   return <div className="px-3 py-4 text-center text-[0.625rem] text-[var(--muted-foreground)]/60">{label}</div>;
 }
@@ -561,7 +601,7 @@ function TrackerPanelToggleButton({ onToggle }: { onToggle: () => void }) {
       title={localizeUi("ui.chat.trackerpaneltogglebutton.showTrackerPanel")}
       aria-label={localizeUi("ui.chat.trackerpaneltogglebutton.showTrackerPanel")}
     >
-      <TrackerPanelIcon size="1.05rem" className="shrink-0" />
+      <TrackerPanelIcon size="1.05rem" className="shrink-0 text-[var(--marinara-app-accent-static)]" />
       <span className="sr-only">{localizeUi("ui.panels.trackerpanelappearancedrawer.trackerPanel")}</span>
     </button>
   );
@@ -766,13 +806,16 @@ function ActionsGroup({
 
 // ═══════════════════════════════════════════════
 // Combined Player Widget — merges Persona, Chars,
-// Inventory, and Quests into a single expandable panel
+// Quests, and custom fields into a single expandable panel
 // ═══════════════════════════════════════════════
 
 function CombinedPlayerWidget({
   showPersona,
   showCharacters,
   showQuests,
+  showInventory,
+  memoryNagPackageIds,
+  chatId,
   showCustomTracker,
   personaStats,
   onUpdatePersonaStats,
@@ -780,11 +823,14 @@ function CombinedPlayerWidget({
   onUpdatePersonaStatus,
   characters,
   onUpdateCharacters,
-  inventory,
-  onUpdateInventory,
-  onRemoveInventoryItem,
   quests,
   onUpdateQuests,
+  inventoryCurrencies,
+  inventoryEquipped,
+  inventory,
+  onUpdateInventoryCurrencies,
+  onUpdateInventoryEquipped,
+  onUpdateInventory,
   customTrackerFields,
   onUpdateCustomTracker,
   onRerunSingleTracker,
@@ -793,6 +839,9 @@ function CombinedPlayerWidget({
   showPersona: boolean;
   showCharacters: boolean;
   showQuests: boolean;
+  showInventory: boolean;
+  memoryNagPackageIds: string[];
+  chatId: string;
   showCustomTracker: boolean;
   personaStats: CharacterStat[];
   onUpdatePersonaStats: (bars: CharacterStat[]) => void;
@@ -800,11 +849,14 @@ function CombinedPlayerWidget({
   onUpdatePersonaStatus: (status: string) => void;
   characters: PresentCharacter[];
   onUpdateCharacters: (chars: PresentCharacter[]) => void;
-  inventory: InventoryItem[];
-  onUpdateInventory: (items: InventoryItem[]) => void;
-  onRemoveInventoryItem?: (index: number) => void;
   quests: QuestProgress[];
   onUpdateQuests: (quests: QuestProgress[]) => void;
+  inventoryCurrencies: InventoryTrackerRow[];
+  inventoryEquipped: InventoryTrackerRow[];
+  inventory: InventoryTrackerRow[];
+  onUpdateInventoryCurrencies: (rows: InventoryTrackerRow[]) => void;
+  onUpdateInventoryEquipped: (rows: InventoryTrackerRow[]) => void;
+  onUpdateInventory: (rows: InventoryTrackerRow[]) => void;
   customTrackerFields: CustomTrackerField[];
   onUpdateCustomTracker: (fields: CustomTrackerField[]) => void;
   onRerunSingleTracker?: (agentType: string) => void;
@@ -841,6 +893,9 @@ function CombinedPlayerWidget({
             showPersona={showPersona}
             showCharacters={showCharacters}
             showQuests={showQuests}
+            showInventory={showInventory}
+            memoryNagPackageIds={memoryNagPackageIds}
+            chatId={chatId}
             showCustomTracker={showCustomTracker}
             personaStats={personaStats}
             onUpdatePersonaStats={onUpdatePersonaStats}
@@ -848,11 +903,14 @@ function CombinedPlayerWidget({
             onUpdatePersonaStatus={onUpdatePersonaStatus}
             characters={characters}
             onUpdateCharacters={onUpdateCharacters}
-            inventory={inventory}
-            onUpdateInventory={onUpdateInventory}
-            onRemoveInventoryItem={onRemoveInventoryItem}
             quests={quests}
             onUpdateQuests={onUpdateQuests}
+            inventoryCurrencies={inventoryCurrencies}
+            inventoryEquipped={inventoryEquipped}
+            inventory={inventory}
+            onUpdateInventoryCurrencies={onUpdateInventoryCurrencies}
+            onUpdateInventoryEquipped={onUpdateInventoryEquipped}
+            onUpdateInventory={onUpdateInventory}
             customTrackerFields={customTrackerFields}
             onUpdateCustomTracker={onUpdateCustomTracker}
             onClose={() => setOpen(false)}
@@ -986,22 +1044,7 @@ function CharactersWidget({
         className={WIDGET}
         title={localizeUi("ui.chat.characterswidget.presentCharacters")}
       >
-        {characters.length > 0 ? (
-          <div className="flex items-center -space-x-0.5">
-            {characters.slice(0, 3).map((c, i) => (
-              <span key={i} className="text-xs max-md:text-[0.5625rem] leading-none">
-                {c.emoji || "👤"}
-              </span>
-            ))}
-            {characters.length > 3 && (
-              <span className="text-[0.4375rem] text-[var(--muted-foreground)]/60 ml-0.5">
-                +{characters.length - 3}
-              </span>
-            )}
-          </div>
-        ) : (
-          <Users size="0.875rem" className="transition-colors max-md:h-3.5 max-md:w-3.5" />
-        )}
+        <Users size="0.875rem" className="transition-colors max-md:h-3.5 max-md:w-3.5" />
       </button>
 
       <WidgetPopover
@@ -1186,91 +1229,6 @@ function CustomTrackerWidget({
             onRerunSingleTracker={onRerunSingleTracker}
             isTrackerRetryBusy={isTrackerRetryBusy}
           />
-        </Suspense>
-      </WidgetPopover>
-    </div>
-  );
-}
-
-// ── Inventory Widget ─────────────────────────
-
-function InventoryWidget({
-  items,
-  onUpdate,
-  onRemoveItem,
-}: {
-  items: InventoryItem[];
-  onUpdate: (items: InventoryItem[]) => void;
-  onRemoveItem?: (index: number) => void;
-}) {
-  const { t: localizeUi } = useUiTranslation();
-  const reduceAmbientEffects = useReducedAmbientEffects();
-  const [open, setOpen] = useState(false);
-  const buttonRef = useRef<HTMLButtonElement>(null);
-  const [cycleIdx, setCycleIdx] = useState(0);
-  const [animKey, setAnimKey] = useState(0);
-
-  // Cycle through items every 3 seconds
-  useEffect(() => {
-    if (reduceAmbientEffects || items.length <= 1) return;
-    const timer = setInterval(() => {
-      setCycleIdx((prev) => (prev + 1) % items.length);
-      setAnimKey((k) => k + 1);
-    }, 3000);
-    return () => clearInterval(timer);
-  }, [items.length, reduceAmbientEffects]);
-
-  // Reset index if items shrink
-  useEffect(() => {
-    if (cycleIdx >= items.length) setCycleIdx(0);
-  }, [items.length, cycleIdx]);
-
-  const currentItem = items[cycleIdx];
-
-  // Auto-shrink font so the longest word fits on one line within ~36px usable width
-  const itemLabel = currentItem
-    ? currentItem.quantity > 1
-      ? `${currentItem.name} ×${currentItem.quantity}`
-      : currentItem.name
-    : "";
-  const longestWord = itemLabel.split(/\s+/).reduce((max, w) => Math.max(max, w.length), 0);
-  // ~0.6em per char at a given font size; widget inner ≈ 36px → fontSize ≤ 60/longestWord
-  const itemFontSize = Math.max(3.5, Math.min(6, 60 / Math.max(longestWord, 1)));
-
-  return (
-    <div className="relative">
-      <button
-        ref={buttonRef}
-        onClick={() => setOpen(!open)}
-        className={WIDGET}
-        title={localizeUi("ui.chat.inventorywidget.inventory")}
-      >
-        {items.length > 0 && currentItem ? (
-          <span
-            key={animKey}
-            className={cn(
-              "w-full px-0.5 text-center font-semibold leading-[1.2]",
-              !reduceAmbientEffects && "animate-[inventory-cycle_0.4s_ease-out]",
-            )}
-            style={{ fontSize: `${itemFontSize}px` }}
-          >
-            {itemLabel}
-          </span>
-        ) : (
-          <Package size="0.875rem" className="max-md:h-3 max-md:w-3" />
-        )}
-      </button>
-
-      <WidgetPopover
-        open={open}
-        onClose={() => setOpen(false)}
-        anchorRef={buttonRef}
-        className="w-64 max-h-80 overflow-y-auto"
-      >
-        <Suspense
-          fallback={<DeferredHUDPanelFallback label={localizeUi("ui.chat.inventorywidget.loadingInventory")} />}
-        >
-          <InventoryPanel items={items} onUpdate={onUpdate} onRemoveItem={onRemoveItem} />
         </Suspense>
       </WidgetPopover>
     </div>

@@ -29,6 +29,7 @@ import {
   normalizeCustomAgentCapabilities,
   normalizeCustomAgentContextSources,
   getDefaultAgentPrompt,
+  flattenAgentConditionalMacros,
   normalizeRpgStatPools,
   resolveMacros,
   type CustomAgentContextSources,
@@ -280,6 +281,7 @@ export function buildAgentPromptMacroContext(
           scenario: value(context.persona.scenario),
         }
       : undefined,
+    lorebookEntryCounts: context.lorebookEntryCounts,
   };
 }
 
@@ -640,6 +642,13 @@ function debugMessages(messages: ChatMessage[]): AgentCallDebugEvent["messages"]
   });
 }
 
+function prepareAgentProviderMessages(messages: ChatMessage[]): ChatMessage[] {
+  return messages.map((message) => ({
+    ...message,
+    content: flattenAgentConditionalMacros(message.content),
+  }));
+}
+
 function debugToolNames(tools?: LLMToolDefinition[]): string[] | undefined {
   if (!tools?.length) return undefined;
   return tools.map((tool) => tool.function.name);
@@ -740,7 +749,7 @@ export async function executeAgent(
       return makeError(config, "No prompt template configured", startTime);
     }
 
-    const messages =
+    const messages = prepareAgentProviderMessages(
       config.type === "expression"
         ? buildExpressionAgentMessages(config, template, context)
         : config.type === "knowledge-retrieval"
@@ -749,7 +758,8 @@ export async function executeAgent(
             ? buildSpotifyAgentMessages(config, template, context)
             : config.type === "beholder"
               ? buildBeholderMessages(config, template, context)
-              : buildStandardAgentMessages(config, template, context);
+              : buildStandardAgentMessages(config, template, context),
+    );
 
     const temperature = resolveAgentTemperature(config);
     const maxTokens = applyAgentMaxTokensCaps(
@@ -856,7 +866,9 @@ export async function executeAgent(
 
     if (invalidJson && shouldRetryInvalidJsonAgent(config) && !context.signal?.aborted) {
       logger.warn("[agent] %s returned invalid JSON; retrying once with strict JSON reminder", config.type);
-      const retryMessages = buildInvalidJsonRetryMessages(messages, parsed.type, responseText);
+      const retryMessages = prepareAgentProviderMessages(
+        buildInvalidJsonRetryMessages(messages, parsed.type, responseText),
+      );
       emitAgentDebug(context, {
         stage: "retry_request",
         ...agentDebugBase(config, model, temperature, maxTokens),
@@ -972,7 +984,7 @@ async function executeBeholderLanePasses(args: {
     [...BEHOLDER_PASS_LANES],
     AGENT_BATCH_FALLBACK_MAX_CONCURRENT,
     async (lane) => {
-      const messages = buildBeholderMessages(config, lanePrompts[lane], context);
+      const messages = prepareAgentProviderMessages(buildBeholderMessages(config, lanePrompts[lane], context));
       logger.debug(`[agent] ═══ ${config.type} [${lane}] PROMPT ═══`);
       for (const msg of messages) {
         logger.debug(`[agent] [${msg.role}] ${msg.content}`);
@@ -1092,15 +1104,16 @@ async function executeAgentWithTools(
 
   for (let round = 0; round < maxToolRounds; round++) {
     const roundStartedAt = Date.now();
+    const providerMessages = prepareAgentProviderMessages(loopMessages);
     emitAgentDebug(context, {
       stage: "request",
       ...agentDebugBase(config, model, temperature, maxTokens),
-      messageCount: loopMessages.length,
-      messages: debugMessages(loopMessages),
+      messageCount: providerMessages.length,
+      messages: debugMessages(providerMessages),
       tools: debugToolNames(toolContext.tools),
       round: round + 1,
     });
-    const result = await provider.chatComplete(loopMessages, {
+    const result = await provider.chatComplete(providerMessages, {
       model,
       temperature,
       maxTokens,
@@ -1184,15 +1197,16 @@ async function executeAgentWithTools(
   }
 
   // Exhausted tool rounds — make one final call without tools to get JSON response
+  const finalProviderMessages = prepareAgentProviderMessages(loopMessages);
   emitAgentDebug(context, {
     stage: "request",
     ...agentDebugBase(config, model, temperature, maxTokens),
-    messageCount: loopMessages.length,
-    messages: debugMessages(loopMessages),
+    messageCount: finalProviderMessages.length,
+    messages: debugMessages(finalProviderMessages),
     round: maxToolRounds + 1,
   });
   const finalRoundStartedAt = Date.now();
-  const finalResult = await provider.chatComplete(loopMessages, {
+  const finalResult = await provider.chatComplete(finalProviderMessages, {
     model,
     temperature,
     maxTokens,
@@ -1372,16 +1386,18 @@ export async function executeAgentBatch(
       ),
     );
     const batchContextSources = getBatchContextSources(configs);
-    const messages = buildAgentMessages(
-      systemPrompt,
-      context,
-      "__batch__",
-      batchContextSize,
-      configs.map((config) => config.type),
-      {
-        includeTrackerData: batchContextSources.trackerData,
-        outputFormatBlock: buildAgentOutputFormatBlock(configs, context, renderedTemplates),
-      },
+    const messages = prepareAgentProviderMessages(
+      buildAgentMessages(
+        systemPrompt,
+        context,
+        "__batch__",
+        batchContextSize,
+        configs.map((config) => config.type),
+        {
+          includeTrackerData: batchContextSources.trackerData,
+          outputFormatBlock: buildAgentOutputFormatBlock(configs, context, renderedTemplates),
+        },
+      ),
     );
 
     // Each agent reserves its own configured output budget. The context fitter
@@ -1942,6 +1958,12 @@ function buildCustomAgentCapabilityBlock(config: AgentExecConfig, context: Agent
   if (capabilities.edit_messages) {
     parts.push(
       `Message editing is enabled. For Text Rewrite, replace only the assistant response provided in <assistant_response>.`,
+    );
+  }
+
+  if (capabilities.create_characters) {
+    parts.push(
+      `Character card creation is enabled. For Character Card Creation output, propose one card as {"data":{"name":"...","description":"...","personality":"...","scenario":"...","first_mes":"..."},"reason":"..."}. The user must review it before it is saved.`,
     );
   }
 
@@ -2810,6 +2832,28 @@ function buildAgentExtras(
   const parts: string[] = [];
   const wrapFormat = normalizeAgentContextWrapFormat(context.wrapFormat);
 
+  const capabilityContexts = context.memory._capabilityAgentContexts;
+  if (capabilityContexts && typeof capabilityContexts === "object" && !Array.isArray(capabilityContexts)) {
+    for (const agentType of [...new Set(agentTypes)]) {
+      const value = (capabilityContexts as Record<string, unknown>)[agentType];
+      if (value === null || value === undefined) continue;
+      let serialized: string | undefined;
+      try {
+        serialized = JSON.stringify(value);
+      } catch (error) {
+        logger.warn(error, "Capability agent runtime context serialization failed for %s", agentType);
+        continue;
+      }
+      if (serialized === undefined) {
+        logger.warn("Capability agent runtime context for %s is not serializable", agentType);
+        continue;
+      }
+      parts.push(`<agent_runtime_context agent="${escapeXml(agentType)}">`);
+      parts.push(escapeXml(serialized));
+      parts.push(`</agent_runtime_context>`);
+    }
+  }
+
   // Card Evolution Auditor needs the FULL character card (not just description)
   // so it can emit exact-match oldText edits. Gated on agent type because
   // forwarding every field would bloat context for agents that don't need it.
@@ -3161,6 +3205,7 @@ const AGENT_RESULT_TYPE_MAP: Record<string, AgentResultType> = {
   haptic: "haptic_command",
   cyoa: "cyoa_choices",
   "about-me-keeper": "about_me_update",
+  "memory-nag": "memory_nag",
   beholder: "context_injection",
 };
 
@@ -3243,6 +3288,7 @@ const JSON_AGENTS = new Set([
   "haptic",
   "cyoa",
   "beholder",
+  "memory-nag",
 ]);
 
 /**
