@@ -13,7 +13,7 @@ echo ""
 # Navigate to script directory
 cd "$(dirname "$0")"
 
-SKIP_UPDATE=0
+SKIP_UPDATE=1
 for arg in "$@"; do
     case "$arg" in
         --skip-update|--no-update) SKIP_UPDATE=1 ;;

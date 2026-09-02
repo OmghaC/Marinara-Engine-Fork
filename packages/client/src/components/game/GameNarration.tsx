@@ -320,6 +320,31 @@ interface GameVoiceEntryPlan {
 
 const GAME_TTS_CHUNK_ATTEMPTS = 2;
 
+/**
+ * Status line under the narration box.
+ *
+ * The game stream stays open past the last narration token while post-processing
+ * agents, the message refresh, and scene analysis run, so a single "writing"
+ * label claimed the Game Master was still writing during that whole gap. The
+ * server's `message_saved` event marks the exact moment the narration text is
+ * durable; past it, report the scene-preparation phase instead.
+ */
+function GameGenerationStatus() {
+  const { t: localizeUi } = useUiTranslation();
+  const narrationSaved = useChatStore((s) => (s.activeChatId ? s.narrationSavedChatIds.has(s.activeChatId) : false));
+
+  return (
+    <div className="mt-2 flex items-center gap-1 text-xs text-[var(--foreground)]/50">
+      <span className="animate-pulse">●</span>
+      <span>
+        {narrationSaved
+          ? localizeUi("ui.game.gamenarration.preparingScene")
+          : localizeUi("ui.game.gamenarration.theGameMasterIsWritingTheNextSegment")}
+      </span>
+    </div>
+  );
+}
+
 interface GameNarrationProps {
   messages: NarrationMessage[];
   isStreaming: boolean;
@@ -367,10 +392,10 @@ interface GameNarrationProps {
   onSegmentChange?: (index: number) => void;
   /**
    * Called when narration is fully complete (all segments read, not streaming).
-   * `messageId` identifies which assistant message the completion refers to so the
+   * `turnKey` identifies which assistant message and swipe the completion refers to so the
    * caller can guard against stale narrationDone leaking from the previous turn.
    */
-  onNarrationComplete?: (complete: boolean, messageId: string | null) => void;
+  onNarrationComplete?: (complete: boolean, turnKey: string | null) => void;
   /** Slot rendered above the narration box (used for mobile widget icons) */
   widgetSlot?: ReactNode;
   /** Slot rendered above the narration box for GM choice cards */
@@ -2391,13 +2416,13 @@ export function GameNarration({
   // Notify parent about narration completion state. While reviewing the past via
   // wheel-nav, the past message will look "complete" — but it's not the present, so
   // suppress the notification to keep the parent's narrationDone state honest.
-  // Pass the active segment's source message ID so the parent can tell which message's
-  // typewriter the completion refers to (otherwise stale "done" from the previous turn
-  // can leak across to the new turn before this effect re-runs to push false).
+  // Pass the active assistant turn key so the parent can reject completion from
+  // another message or swipe.
+  const narrationKey = latestAssistant ? `${latestAssistant.id}:${latestAssistant.activeSwipeIndex ?? 0}` : null;
   useEffect(() => {
     if (messageOffset > 0) return;
-    onNarrationComplete?.(narrationComplete, activeSourceMessageId);
-  }, [messageOffset, narrationComplete, activeSourceMessageId, onNarrationComplete]);
+    onNarrationComplete?.(narrationComplete, narrationKey);
+  }, [messageOffset, narrationComplete, narrationKey, onNarrationComplete]);
 
   // Build log entries from the LAST scene — includes party chat & player action.
   // Entries are stored chronologically (oldest first, newest last).
@@ -2837,7 +2862,6 @@ export function GameNarration({
   const lastNarrationKeyRef = useRef<string | undefined>(undefined);
   const segmentChangeReady = useRef(false);
   const segmentEnterReady = useRef(false);
-  const narrationKey = latestAssistant ? `${latestAssistant.id}:${latestAssistant.activeSwipeIndex}` : null;
   const narrationMessageChanged = Boolean(narrationKey && narrationKey !== lastNarrationKeyRef.current);
   const gameInstantTextReveal = useUIStore((s) => s.gameInstantTextReveal);
   const reduceAmbientEffects = useReducedAmbientEffects();
@@ -2883,14 +2907,14 @@ export function GameNarration({
     const firstNarrationForChat = restoredChatIdRef.current !== currentChatId;
     const shouldRestorePosition = hasStoredNarrationPosition && firstNarrationForChat && segments.length > 0;
     if (shouldRestorePosition) {
-      // Jump to saved segment index (or last segment if saved index exceeds current
-      // segment count — party dialogue may not be restored yet).
+      // Jump to the saved segment index. A stale out-of-range cursor must restart
+      // rather than silently completing a shorter swipe.
       restoredRef.current = true;
       restoredChatIdRef.current = currentChatId;
       const targetIdx =
         restoredSegmentIndex != null && restoredSegmentIndex >= 0 && restoredSegmentIndex < segments.length
           ? restoredSegmentIndex
-          : segments.length - 1;
+          : 0;
       setActiveIndex(targetIdx);
       setVisibleChars(effectDisplayLength(segments[targetIdx]!.content));
       // Allow persistence and segment-enter AFTER the restore state settles
@@ -4533,7 +4557,7 @@ export function GameNarration({
   };
 
   return (
-    <div className="relative flex min-h-0 flex-1 items-end px-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] pt-20 md:pt-24 sm:px-6 md:pb-4">
+    <div className="relative flex min-h-0 flex-1 items-end px-3 pb-[max(0.75rem,var(--mari-safe-area-inset-bottom,env(safe-area-inset-bottom)))] pt-20 md:pt-24 sm:px-6 md:pb-4">
       {/* Readability scrim. It darkens the whole scene, not just the panel, so it has to fade
           out with the panel — otherwise collapsing hides the text but keeps the art dimmed. */}
       <div
@@ -5173,12 +5197,7 @@ export function GameNarration({
               </div>
             )}
 
-            {isStreaming && (
-              <div className="mt-2 flex items-center gap-1 text-xs text-[var(--foreground)]/50">
-                <span className="animate-pulse">●</span>
-                <span>{localizeUi("ui.game.gamenarration.theGameMasterIsWritingTheNextSegment")}</span>
-              </div>
-            )}
+            {isStreaming && <GameGenerationStatus />}
           </div>
         )}
       </div>
