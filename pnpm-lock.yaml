@@ -23,6 +23,8 @@ overrides:
   sharp@0.34.5: 0.35.3
   ws: 8.21.0
 
+packageExtensionsChecksum: sha256-+nUV3mD9A3DTABiFmk76rccAnk6FClbIASWkZqwIPOg=
+
 importers:
 
   .:
@@ -4835,6 +4837,7 @@ snapshots:
   '@huggingface/transformers@3.8.1(@types/node@24.12.2)':
     dependencies:
       '@huggingface/jinja': 0.5.8
+      onnxruntime-common: 1.21.0
       onnxruntime-node: 1.21.0
       onnxruntime-web: 1.22.0-dev.20250409-89f8206ba4
       sharp: 0.35.3(@types/node@24.12.2)

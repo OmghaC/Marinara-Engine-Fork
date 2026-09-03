@@ -77,6 +77,7 @@ import { useTranslation, useTranslation as useUiTranslation } from "react-i18nex
 import { useLocalizedUiText } from "../../localization/use-localized-ui-text";
 import { PersonalExtensionContributionSlot } from "../extensions/PersonalExtensionContributionSlot";
 import { ChatModeIcon } from "../chat/ChatModeIcon";
+import type { DragEvent } from "react";
 
 type ChatSortOption = "recent" | "newest" | "oldest" | "name-asc" | "name-desc";
 const CHAT_LIST_PAGE_SIZE = 100;
@@ -1484,22 +1485,22 @@ export function ChatSidebar() {
           "flex-1 overflow-y-auto px-2 pb-1 pt-0 transition-colors",
           isRootDropTarget && "bg-[var(--marinara-chat-chrome-highlight-bg)]",
         )}
-        onDragEnter={(event) => {
+        onDragEnter={(event: DragEvent<HTMLDivElement>) => {
           if (!draggedChatId) return;
           event.preventDefault();
           setIsRootDropTarget(true);
         }}
-        onDragOver={(event) => {
+        onDragOver={(event: DragEvent<HTMLDivElement>) => {
           if (!draggedChatId) return;
           event.preventDefault();
           event.dataTransfer.dropEffect = "move";
         }}
-        onDragLeave={(event) => {
+        onDragLeave={(event: DragEvent<HTMLDivElement>) => {
           if (!event.currentTarget.contains(event.relatedTarget as Node | null)) {
             setIsRootDropTarget(false);
           }
         }}
-        onDrop={(event) => {
+        onDrop={(event: DragEvent<HTMLDivElement>) => {
           if (!draggedChatId) return;
           event.preventDefault();
           const target = event.target as Element | null;
@@ -1761,22 +1762,22 @@ function FolderRow({
       dragListener={false}
       dragControls={dragControls}
       as="div"
-      onDragEnter={(event) => {
+      onDragEnter={(event: DragEvent<HTMLDivElement>) => {
         if (!draggedChatId) return;
         event.preventDefault();
         setIsDropTarget(true);
       }}
-      onDragOver={(event) => {
+      onDragOver={(event: DragEvent<HTMLDivElement>) => {
         if (!draggedChatId) return;
         event.preventDefault();
         event.dataTransfer.dropEffect = "move";
       }}
-      onDragLeave={(event) => {
+      onDragLeave={(event: DragEvent<HTMLDivElement>) => {
         if (!event.currentTarget.contains(event.relatedTarget as Node | null)) {
           setIsDropTarget(false);
         }
       }}
-      onDrop={(event) => {
+      onDrop={(event: DragEvent<HTMLDivElement>) => {
         if (!draggedChatId) return;
         event.preventDefault();
         event.stopPropagation();
